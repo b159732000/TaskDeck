@@ -47,9 +47,10 @@ touch "$HOME/Library/Application Support/TaskDeck/snapshots/request"
 
 `latest.json` lists window frames, which bundled font families resolved,
 the active background preset, per-List row counts (so an empty sidebar
-in the PNG can be told from a capture miss), and per task the account set
+in the PNG can be told from a capture miss), per task the account set
 by hand vs the ones its terminals run (`accounts` — what the account menus,
-which no capture draws, would show). Metal terminal cells are drawn
+which no capture draws, would show), and the task the main window shows
+(`selection`). Metal terminal cells are drawn
 through the layer tree; List rows through `cacheDisplay`; the result is
 flattened over the window ink (0x0B0D12) because glass surfaces render as
 cleared pixels. So the PNG is faithful for layout, type and tint, but NOT
@@ -197,3 +198,18 @@ instead of `.system(size:)` and literal colours in new UI.
   one PTY size); a background one is `isHidden`, gives up first responder and
   sends no input (`TerminalStack`). Tab badges (在跑 / 新輸出 / 要授權) come
   from `AppModel.paneLive`, computed only for tasks in tab mode.
+  A pane also has its own name and AI-account label, set by hand (James
+  2026-12-01; double-click a tab, its right-click menu, or the pane ⋯ menu
+  in split mode): `PaneSpec.customTitle` (nil = `title`) and `teamLabel`
+  (nil = `team` on an AI pane, else none; "" = none; else a team id), rules
+  in `PaneLabelRules`. The tab and the header show the name plus a short
+  alias chip, hidden when it would repeat the name (and in the header when
+  it equals the AI pane's account badge). Display only: the daemon keeps the
+  spawn `title`, and `team` / `startCommand` / resume / `primaryTeam` / the
+  AI Session 紀錄 / the account menus never read either field. Both are
+  absent until set, so an untouched pane's JSON is unchanged.
+- The main window's task survives a relaunch (UserDefaults `selectedTask`,
+  plus `selectedTaskKey` = its permanent id for a rename in between;
+  `LaunchSelectionRules`); it used to be the first active task every time,
+  so each deploy moved James off the task he was in. No match → first
+  active task, as before.

@@ -9,7 +9,12 @@ final class AppModel: ObservableObject {
     private static let priorityAlertNotificationID = "taskdeck-mainline-ready"
 
     @Published var tasks: [TaskNote] = []
-    @Published var selection: String?
+    /// The task the main window shows. Remembered across launches (every
+    /// relaunch used to land on the first active task): see
+    /// `LaunchSelectionRules`.
+    @Published var selection: String? {
+        didSet { if selection != oldValue { rememberSelection() } }
+    }
     /// specID → live pane info (across all tasks).
     @Published var paneRuntime: [String: PaneInfo] = [:]
     @Published var daemonOK = false
@@ -172,7 +177,7 @@ final class AppModel: ObservableObject {
             await self.establishDaemon()
             if !self.daemonReady { self.scheduleDaemonReconnect() }
             if self.selection == nil {
-                self.selection = self.tasks.first(where: { $0.status == "active" })?.id
+                self.selection = self.launchSelection()
             }
             self.refreshQuota()
         }
@@ -483,6 +488,35 @@ final class AppModel: ObservableObject {
 
     private func saveOrder() {
         try? (try? JSONEncoder().encode(taskOrder))?.write(to: Self.orderFile, options: .atomic)
+    }
+
+    /// UserDefaults: the task on show (slug) and its permanent id.
+    private static let selectedTaskDefault = "selectedTask"
+    private static let selectedTaskKeyDefault = "selectedTaskKey"
+
+    private func rememberSelection() {
+        let defaults = UserDefaults.standard
+        guard let slug = selection else {
+            defaults.removeObject(forKey: Self.selectedTaskDefault)
+            defaults.removeObject(forKey: Self.selectedTaskKeyDefault)
+            return
+        }
+        defaults.set(slug, forKey: Self.selectedTaskDefault)
+        if let key = tasks.first(where: { $0.id == slug })?.permanentID, !key.isEmpty {
+            defaults.set(key, forKey: Self.selectedTaskKeyDefault)
+        } else {
+            defaults.removeObject(forKey: Self.selectedTaskKeyDefault)
+        }
+    }
+
+    /// At launch: the task selected when the GUI last ran if it still exists,
+    /// else the first active one (the old behaviour).
+    private func launchSelection() -> String? {
+        let defaults = UserDefaults.standard
+        return LaunchSelectionRules.selection(
+            storedSlug: defaults.string(forKey: Self.selectedTaskDefault),
+            storedKey: defaults.string(forKey: Self.selectedTaskKeyDefault),
+            tasks: tasks.map { (slug: $0.id, key: $0.permanentID, active: $0.status == "active") })
     }
 
     func newTask() {
@@ -928,6 +962,19 @@ final class AppModel: ObservableObject {
 
     /// Every account running in the task's terminals right now.
     func runningTeams(_ slug: String) -> Set<String> { runningTeamsByTask[slug] ?? [] }
+
+    /// A pane's 「AI 帳號」 menu (tab right-click, pane ⋯): every configured
+    /// team with ✓ on the pane's label and 「正在跑」 on the account its AI CLI
+    /// actually runs, then 不標明. The label is display only; picking one
+    /// changes nothing the pane runs.
+    func paneLabelChoices(_ spec: PaneSpec) -> [PaneLabelChoice] {
+        let label = PaneLabelRules.label(spec)
+        let running = runningTeam(specID: spec.id)
+        return config.teams.map {
+            PaneLabelChoice(id: $0.id, title: $0.label, checked: $0.id == label,
+                            running: $0.id == running)
+        } + [PaneLabelChoice(id: "", title: "不標明", checked: label == nil, running: false)]
+    }
 
     /// For the snapshot sidecar: per active task, the account set by hand
     /// ("" = unset) and the ones its terminals are running.
@@ -2492,6 +2539,41 @@ final class TaskSession: ObservableObject {
     func toggleAutoStart(_ spec: PaneSpec) {
         guard let i = machine.panes.firstIndex(where: { $0.id == spec.id }) else { return }
         machine.panes[i].autoStart.toggle()
+    }
+
+    // MARK: - A pane's own name and AI-account label (display only)
+
+    /// Rename a pane (its tab and header). Empty — or the default name — goes
+    /// back to `title`. Display only: the daemon keeps the spawn title, and
+    /// nothing about what the pane runs changes. An unchanged name writes
+    /// nothing.
+    func renamePane(_ specID: String, to typed: String) {
+        guard let i = machine.panes.firstIndex(where: { $0.id == specID }) else { return }
+        let next = PaneLabelRules.customTitle(typed: typed, defaultTitle: machine.panes[i].title)
+        guard next != machine.panes[i].customTitle else { return }
+        machine.panes[i].customTitle = next
+    }
+
+    /// Mark a pane with an AI account (`team` "" = 不標明). Display only:
+    /// never `team`, `startCommand`, resume, the task's `primaryTeam`, the AI
+    /// Session 紀錄 or the account menus. A pick that matches the default
+    /// stores nothing.
+    func setPaneLabel(_ specID: String, team: String) {
+        guard let i = machine.panes.firstIndex(where: { $0.id == specID }) else { return }
+        let next = PaneLabelRules.storedLabel(picking: team, for: machine.panes[i])
+        guard next != machine.panes[i].teamLabel else { return }
+        machine.panes[i].teamLabel = next
+    }
+
+    /// Return or Esc in a rename field: the keyboard goes back to a terminal
+    /// instead of nowhere once the field is gone — the tab on show when a tab
+    /// was renamed (possibly a background one, from its right-click menu),
+    /// else the renamed pane itself (split mode, a side pane).
+    func returnKeyboardAfterRename(_ specID: String) {
+        let target = isTabMode && tabOrder.contains(specID) ? selectedTab : specID
+        guard let target, spec(target) != nil else { return }
+        focus(.terminal, spec: target)
+        requestTerminalFocus(target)
     }
 
     private func autoStartPanes() {

@@ -1165,8 +1165,14 @@ private struct TerminalTabsView: View {
                 items: order.enumerated().map { index, id in
                     item(id, number: index + 1, selected: id == selected)
                 },
-                scale: model.uiScale
-            ) { session.selectTab($0) }
+                scale: model.uiScale,
+                onSelect: { session.selectTab($0) },
+                onRename: { id, typed, explicit in
+                    session.renamePane(id, to: typed)
+                    if explicit { session.returnKeyboardAfterRename(id) }
+                },
+                onRenameCancel: { session.returnKeyboardAfterRename($0) },
+                onPickLabel: { session.setPaneLabel($0, team: $1) })
             ZStack {
                 ForEach(order, id: \.self) { id in
                     let shown = id == selected
@@ -1181,12 +1187,16 @@ private struct TerminalTabsView: View {
     }
 
     private func item(_ id: String, number: Int, selected: Bool) -> TerminalTabItem {
-        TerminalTabItem(id: id, number: number,
-                        title: session.spec(id)?.title ?? "?",
-                        info: model.paneRuntime[id],
-                        aiOpen: model.paneActivity[id]?.kind == .ai,
-                        live: model.paneLive[id] ?? .quiet,
-                        selected: selected)
+        let spec = session.spec(id)
+        return TerminalTabItem(id: id, number: number,
+                               title: spec.map(PaneLabelRules.displayTitle) ?? "?",
+                               info: model.paneRuntime[id],
+                               aiOpen: model.paneActivity[id]?.kind == .ai,
+                               live: model.paneLive[id] ?? .quiet,
+                               selected: selected,
+                               label: spec.flatMap(PaneLabelRules.label),
+                               chip: spec.flatMap(PaneLabelRules.chip),
+                               labelChoices: spec.map(model.paneLabelChoices) ?? [])
     }
 }
 
@@ -1289,6 +1299,8 @@ struct PaneContainerView: View {
     /// the short confirmation shown in the header afterwards.
     @State private var recordRequest: RecordSessionRequest?
     @State private var recordFlash: String?
+    /// The ⋯ menu's 重新命名…: the header's name is an inline field.
+    @State private var renaming = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1364,10 +1376,32 @@ struct PaneContainerView: View {
             // Green = alive; teal + a slow ring = an AI CLI is open here;
             // red = the pane exited. The tab strip shows the same dot.
             PulseDot(pane: info, aiOpen: model.paneActivity[specID]?.kind == .ai)
-            Text(spec?.title ?? "?")
-                .font(Theme.Fonts.ui(11 * model.uiScale, .semibold))
-                .foregroundStyle(Theme.text2)
-                .lineLimit(1)
+            // The pane's name — the user's own if set (the tab shows the same)
+            // — and the AI account it is marked with, unless that chip would
+            // repeat the name or the account badge further along.
+            if renaming, let spec {
+                PaneTitleField(initial: PaneLabelRules.displayTitle(spec),
+                               font: Theme.Fonts.ui(11 * model.uiScale, .semibold),
+                               width: 180 * model.uiScale,
+                               onCommit: { typed, explicit in
+                                   renaming = false
+                                   session.renamePane(spec.id, to: typed)
+                                   if explicit { session.returnKeyboardAfterRename(spec.id) }
+                               },
+                               onCancel: {
+                                   renaming = false
+                                   session.returnKeyboardAfterRename(spec.id)
+                               })
+            } else {
+                Text(spec.map(PaneLabelRules.displayTitle) ?? "?")
+                    .font(Theme.Fonts.ui(11 * model.uiScale, .semibold))
+                    .foregroundStyle(Theme.text2)
+                    .lineLimit(1)
+            }
+            if let spec, let chip = PaneLabelRules.headerChip(spec) {
+                PaneLabelChip(text: chip, team: PaneLabelRules.label(spec) ?? chip,
+                              scale: model.uiScale)
+            }
             if let sid = spec?.sessionID, spec?.kind == "ai" {
                 Text(sid.prefix(8))
                     .font(Theme.Fonts.mono(9.5 * model.uiScale))
@@ -1446,6 +1480,12 @@ struct PaneContainerView: View {
             Spacer()
             Menu {
                 if let spec {
+                    // The tab's right-click items, here too so split mode
+                    // (and side panes) can name and label a pane.
+                    PaneNameMenuItems(choices: model.paneLabelChoices(spec),
+                                      onRename: { renaming = true },
+                                      onPickLabel: { session.setPaneLabel(spec.id, team: $0) })
+                    Divider()
                     // Side panes live outside the split tree — splitting one
                     // spawned an invisible pane parked in no layout.
                     if spec.location != "side" {

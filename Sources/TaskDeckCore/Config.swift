@@ -89,6 +89,12 @@ public enum AccountRules {
     private static func normalized(_ path: String) -> String {
         (Paths.expand(path) as NSString).standardizingPath
     }
+
+    /// "claude-ext2" → "ext2": the short form chips and narrow columns use
+    /// (the quota grid, a pane's account label). Any other alias is kept.
+    public static func shortAlias(_ alias: String) -> String {
+        alias.hasPrefix("claude-") ? String(alias.dropFirst("claude-".count)) : alias
+    }
 }
 
 public struct AppConfig: Codable, Equatable {

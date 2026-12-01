@@ -105,8 +105,12 @@ final class SnapshotService {
             "preset": Theme.bgPresets[min(max(0, Theme.bgPresetIndex), Theme.bgPresets.count - 1)].name,
         ]
         // Menus are not windows a capture can draw: record what the account
-        // menus would show instead.
-        if let model = AppDelegate.model { sidecar["accounts"] = model.accountSnapshot() }
+        // menus would show instead. And the task the main window shows ("" =
+        // none), which a relaunch should land on again.
+        if let model = AppDelegate.model {
+            sidecar["accounts"] = model.accountSnapshot()
+            sidecar["selection"] = model.selection ?? ""
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: sidecar, options: [.prettyPrinted, .sortedKeys]) else {
             return nil
         }

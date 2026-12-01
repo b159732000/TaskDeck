@@ -926,14 +926,8 @@ struct TaskAccountMenuItems: View {
 }
 
 /// One row of an account menu (task or pane).
-@ViewBuilder
 func accountMenuLabel(_ team: TeamDef, chosen: Bool, running: Bool) -> some View {
-    let title = running ? "\(team.label) · 正在跑" : team.label
-    if chosen {
-        Label(title, systemImage: "checkmark")
-    } else {
-        Text(title)
-    }
+    accountMenuRow(team.label, chosen: chosen, running: running)
 }
 
 /// "yarn dev（2 天）" lines for a badge tooltip.
@@ -2038,9 +2032,7 @@ struct QuotaGrid: View {
 
     /// "claude-ext2" → "ext2": the column is narrow and every row is a claude
     /// account unless it says otherwise; the full alias is in the tooltip.
-    static func shortAlias(_ alias: String) -> String {
-        alias.hasPrefix("claude-") ? String(alias.dropFirst("claude-".count)) : alias
-    }
+    static func shortAlias(_ alias: String) -> String { AccountRules.shortAlias(alias) }
 
     /// 今 / 明 / 週X for the coming week; a reset a full week out shares
     /// today's weekday name, so it says 下週X instead of making you count.

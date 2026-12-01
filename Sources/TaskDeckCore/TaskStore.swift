@@ -66,11 +66,21 @@ public struct PaneSpec: Codable, Identifiable, Equatable, Sendable {
     /// nil = main terminal grid; "side" = small pane stacked in the notes
     /// column (kept out of the grid's split layout entirely).
     public var location: String?
+    /// The user's own name for the pane, shown by its tab and header instead
+    /// of `title`; nil = `title`. Display only (`PaneLabelRules`): `title`
+    /// stays what the daemon was told at spawn.
+    public var customTitle: String?
+    /// The AI account the user marks the pane with, display only
+    /// (`PaneLabelRules`): nil = the default (`team` for an AI pane launched
+    /// with one, else none); "" = explicitly none; otherwise a team id. Never
+    /// read by `team` / `startCommand`, the task's `primaryTeam`, the AI
+    /// Session 紀錄 or the account menus.
+    public var teamLabel: String?
 
     public init(id: String = UUID().uuidString, title: String, kind: String,
                 team: String? = nil, sessionID: String? = nil, command: String? = nil,
                 cwd: String? = nil, autoStart: Bool = false, extraArgs: String? = nil,
-                location: String? = nil) {
+                location: String? = nil, customTitle: String? = nil, teamLabel: String? = nil) {
         self.id = id
         self.title = title
         self.kind = kind
@@ -81,6 +91,8 @@ public struct PaneSpec: Codable, Identifiable, Equatable, Sendable {
         self.autoStart = autoStart
         self.extraArgs = extraArgs
         self.location = location
+        self.customTitle = customTitle
+        self.teamLabel = teamLabel
     }
 
     /// The command typed into a fresh interactive zsh for this pane.

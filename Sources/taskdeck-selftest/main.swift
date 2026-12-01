@@ -2029,5 +2029,135 @@ var tabsUnknown = tabsState
 tabsUnknown.viewMode = "grid"
 check("tab mode: an unknown view mode reads as split", !tabsUnknown.isTabMode && !TaskMachineState().isTabMode)
 
+// MARK: a pane's own name and AI-account label — display only
+
+let labelAI = PaneSpec(id: "P1", title: "claude-eng", kind: "ai", team: "claude-eng",
+                       sessionID: "0c05362c-5ba0-4c0c-95e3-6f8db40c4b95",
+                       extraArgs: "--dangerously-skip-permissions")
+let labelShell = PaneSpec(id: "P2", title: "shell", kind: "shell")
+func with(_ spec: PaneSpec, name: String? = nil, label: String? = nil) -> PaneSpec {
+    var s = spec
+    s.customTitle = name
+    s.teamLabel = label
+    return s
+}
+
+check("pane name: no name of its own shows the pane title",
+      PaneLabelRules.displayTitle(labelAI) == "claude-eng"
+      && PaneLabelRules.displayTitle(labelShell) == "shell")
+check("pane name: a name of its own replaces the title (tab and header alike)",
+      PaneLabelRules.displayTitle(with(labelShell, name: "dev server")) == "dev server")
+check("pane name: a blank stored name falls back to the title",
+      PaneLabelRules.displayTitle(with(labelShell, name: "  ")) == "shell")
+check("pane name: a rename is trimmed and kept on one line",
+      PaneLabelRules.customTitle(typed: "  前端 review \n", defaultTitle: "shell") == "前端 review"
+      && PaneLabelRules.customTitle(typed: "a\nb", defaultTitle: "shell") == "a b")
+check("pane name: an empty rename goes back to the default",
+      PaneLabelRules.customTitle(typed: "", defaultTitle: "shell") == nil
+      && PaneLabelRules.customTitle(typed: "   ", defaultTitle: "shell") == nil)
+check("pane name: typing the default name stores nothing",
+      PaneLabelRules.customTitle(typed: " shell ", defaultTitle: "shell") == nil)
+
+check("pane label: nil on an AI pane is the team it was launched with",
+      PaneLabelRules.label(labelAI) == "claude-eng")
+check("pane label: nil on a shell pane is no label",
+      PaneLabelRules.label(labelShell) == nil
+      && PaneLabelRules.label(PaneSpec(title: "claude-eng", kind: "ai")) == nil)
+check("pane label: \"\" is explicitly none, even on an AI pane",
+      PaneLabelRules.label(with(labelAI, label: "")) == nil)
+check("pane label: a team id is that team, on any pane",
+      PaneLabelRules.label(with(labelAI, label: "claude-ext2")) == "claude-ext2"
+      && PaneLabelRules.label(with(labelShell, label: "claude-eng")) == "claude-eng")
+check("pane label: picking the default stores nothing (the JSON stays as it was)",
+      PaneLabelRules.storedLabel(picking: "claude-eng", for: labelAI) == nil
+      && PaneLabelRules.storedLabel(picking: "", for: labelShell) == nil
+      && PaneLabelRules.storedLabel(picking: "claude-eng", for: with(labelAI, label: "claude-ext2")) == nil)
+check("pane label: 不標明 on an AI pane stores \"\"; another team stores its id",
+      PaneLabelRules.storedLabel(picking: "", for: labelAI) == ""
+      && PaneLabelRules.storedLabel(picking: "claude-ext2", for: labelAI) == "claude-ext2"
+      && PaneLabelRules.storedLabel(picking: "claude-eng", for: labelShell) == "claude-eng")
+let labelled = with(labelAI, name: "前端 review", label: "claude-ext2")
+check("pane label: never touches team, start command or resume",
+      labelled.team == labelAI.team && labelled.sessionID == labelAI.sessionID
+      && labelled.startCommand == labelAI.startCommand && labelled.title == labelAI.title)
+
+check("pane chip: short alias of the label",
+      AccountRules.shortAlias("claude-ext2") == "ext2" && AccountRules.shortAlias("claude3") == "claude3"
+      && AccountRules.shortAlias("codex") == "codex")
+check("pane chip: hidden on an untouched AI pane (its title is the team already)",
+      PaneLabelRules.chip(labelAI) == nil)
+check("pane chip: shown once the AI pane has a name of its own",
+      PaneLabelRules.chip(with(labelAI, name: "前端 review")) == "eng")
+check("pane chip: shown when the label differs from the title, renamed or not",
+      PaneLabelRules.chip(with(labelAI, label: "claude-ext2")) == "ext2"
+      && PaneLabelRules.chip(with(labelShell, label: "claude-eng")) == "eng")
+check("pane chip: none without a label",
+      PaneLabelRules.chip(labelShell) == nil && PaneLabelRules.chip(with(labelAI, name: "x", label: "")) == nil)
+check("pane chip: hidden when the name on show already says it (team id or alias)",
+      PaneLabelRules.chip(with(labelShell, name: "eng", label: "claude-eng")) == nil
+      && PaneLabelRules.chip(with(labelShell, name: "claude-eng", label: "claude-eng")) == nil)
+check("pane chip: the header skips a label equal to the AI pane's account badge",
+      PaneLabelRules.headerChip(with(labelAI, name: "前端 review")) == nil
+      && PaneLabelRules.headerChip(with(labelAI, name: "前端 review", label: "claude-ext2")) == "ext2"
+      && PaneLabelRules.headerChip(with(labelShell, label: "claude-eng")) == "eng")
+
+// Old and new specs on disk: synthesized Codable, optional fields.
+let labelLegacy = try? JSONDecoder().decode(TaskMachineState.self, from: Data(tabsLegacyState.utf8))
+check("pane name/label: a spec from before decodes with neither set",
+      labelLegacy?.panes.allSatisfy { $0.customTitle == nil && $0.teamLabel == nil } == true)
+let labelLegacyRewritten = labelLegacy.flatMap { try? tabsEncoder.encode($0) }
+    .flatMap { String(data: $0, encoding: .utf8) }
+check("pane name/label: untouched panes are written byte for byte as before",
+      labelLegacyRewritten == tabsLegacyState)
+var labelState = labelLegacy ?? TaskMachineState()
+if labelState.panes.count == 2 {
+    labelState.panes[1].customTitle = "dev server"
+    labelState.panes[1].teamLabel = "claude-eng"
+}
+let labelSaved = (try? tabsEncoder.encode(labelState)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+let labelAdded = ["      \"customTitle\" : \"dev server\",", "      \"teamLabel\" : \"claude-eng\","]
+check("pane name/label: setting them adds exactly their two lines to that pane, nothing else moves",
+      labelSaved.components(separatedBy: "\n").filter { !labelAdded.contains($0) }.joined(separator: "\n")
+          == tabsLegacyState
+      && labelAdded.allSatisfy { labelSaved.components(separatedBy: "\n").contains($0) })
+let labelReloaded = try? JSONDecoder().decode(TaskMachineState.self, from: Data(labelSaved.utf8))
+check("pane name/label: both survive a save and reload",
+      labelReloaded == labelState && labelReloaded?.panes[1].customTitle == "dev server"
+      && labelReloaded?.panes[1].teamLabel == "claude-eng"
+      && labelReloaded?.panes[0].customTitle == nil && labelReloaded?.primaryTeam == "claude-eng")
+var labelNone = labelState
+if labelNone.panes.count == 2 { labelNone.panes[0].teamLabel = "" }
+let labelNoneSaved = (try? tabsEncoder.encode(labelNone)) ?? Data()
+let labelNoneReloaded = try? JSONDecoder().decode(TaskMachineState.self, from: labelNoneSaved)
+check("pane label: an explicit 不標明 (\"\") survives a reload, distinct from unset",
+      labelNoneReloaded?.panes[0].teamLabel == ""
+      && labelNoneReloaded.map { PaneLabelRules.label($0.panes[0]) } == .some(nil))
+
+// MARK: launch selection — a relaunch lands on the task that was on show
+
+let launchTasks: [(slug: String, key: String?, active: Bool)] = [
+    (slug: "最新任務", key: "k-new", active: true),
+    (slug: "創意批量號", key: "k-batch", active: true),
+    (slug: "舊任務", key: nil, active: true),
+    (slug: "已完成的", key: "k-done", active: false),
+]
+check("launch selection: the remembered task, when it still exists",
+      LaunchSelectionRules.selection(storedSlug: "創意批量號", storedKey: "k-batch", tasks: launchTasks)
+          == "創意批量號"
+      && LaunchSelectionRules.selection(storedSlug: "舊任務", storedKey: nil, tasks: launchTasks) == "舊任務")
+check("launch selection: a remembered task renamed since is found by its permanent id",
+      LaunchSelectionRules.selection(storedSlug: "批量號（舊名）", storedKey: "k-batch", tasks: launchTasks)
+          == "創意批量號")
+check("launch selection: a remembered done task still exists, so it is restored",
+      LaunchSelectionRules.selection(storedSlug: "已完成的", storedKey: "k-done", tasks: launchTasks) == "已完成的")
+check("launch selection: a task that is gone falls back to the first active one",
+      LaunchSelectionRules.selection(storedSlug: "刪掉的", storedKey: "k-gone", tasks: launchTasks) == "最新任務")
+check("launch selection: nothing remembered (first launch) is the first active task, as before",
+      LaunchSelectionRules.selection(storedSlug: nil, storedKey: nil, tasks: launchTasks) == "最新任務"
+      && LaunchSelectionRules.selection(storedSlug: "", storedKey: "", tasks: launchTasks) == "最新任務")
+check("launch selection: no active task and nothing remembered is none",
+      LaunchSelectionRules.selection(storedSlug: nil, storedKey: nil,
+                                     tasks: [(slug: "已完成的", key: nil, active: false)]) == nil)
+
 print(failures == 0 ? "\nALL PASS" : "\n\(failures) FAILURE(S)")
 exit(failures == 0 ? 0 : 1)

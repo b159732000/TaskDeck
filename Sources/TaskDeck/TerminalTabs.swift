@@ -2,11 +2,13 @@ import AppKit
 import SwiftUI
 import TaskDeckCore
 
-// Tab mode (分頁) — the presentation pieces and the AppKit side of "hidden".
-// The rules (order, the tab on show, close / step / ⌘N) are
-// TaskDeckCore.TerminalTabRules; TerminalGridView stacks the panes and
-// TaskSession owns the state. Nothing in this file reads the model, so it can
-// be rendered and exercised on its own.
+// Tab mode (分頁) — the presentation pieces and the AppKit side of "hidden",
+// plus a pane's own name and AI-account label (chip, inline rename field, the
+// 重新命名… / AI 帳號 menu items), which the pane header shares in split mode.
+// The rules (order, the tab on show, close / step / ⌘N; names and labels) are
+// TaskDeckCore.TerminalTabRules and PaneLabelRules; TerminalGridView stacks
+// the panes and TaskSession owns the state. Nothing in this file reads the
+// model, so it can be rendered and exercised on its own.
 
 /// One tab of the strip: a grid pane as its header shows it.
 struct TerminalTabItem: Identifiable, Equatable {
@@ -14,6 +16,8 @@ struct TerminalTabItem: Identifiable, Equatable {
     let id: String
     /// 1-based position; ⌘1–⌘9 reach the first nine.
     let number: Int
+    /// The name on show: the user's own (`PaneSpec.customTitle`), else the
+    /// pane title (`PaneLabelRules.displayTitle`).
     let title: String
     /// The pane's runtime and whether an AI CLI is open in it — the pane
     /// header's dot (`PulseDot(pane:aiOpen:)`).
@@ -24,14 +28,33 @@ struct TerminalTabItem: Identifiable, Equatable {
     /// reply or waits on a permission prompt says so.
     let live: LiveState
     let selected: Bool
+    /// The AI account the pane is marked with (a team id, nil = none) and the
+    /// chip that says so (its short alias; nil when hidden because it would
+    /// only repeat the name, `PaneLabelRules.chip`).
+    var label: String? = nil
+    var chip: String? = nil
+    /// The right-click 「AI 帳號」 submenu.
+    var labelChoices: [PaneLabelChoice] = []
 }
 
 /// The strip above the stacked terminals in tab mode. Tabs never close from
 /// here (no ✕): closing stays in the pane's ⋯ menu, one deliberate step away.
+/// A double-click on a tab (or right-click → 重新命名…) renames it in place;
+/// right-click → AI 帳號 marks the account it uses.
 struct TerminalTabStrip: View {
     let items: [TerminalTabItem]
     var scale: CGFloat = 1
     let onSelect: (String) -> Void
+    /// A rename finished: (spec id, typed name, `explicit` = Return rather
+    /// than a click elsewhere). An empty name means the default again.
+    var onRename: (String, String, Bool) -> Void = { _, _, _ in }
+    /// A rename was cancelled with Esc.
+    var onRenameCancel: (String) -> Void = { _ in }
+    /// A pick in the AI 帳號 menu: (spec id, team id; "" = 不標明).
+    var onPickLabel: (String, String) -> Void = { _, _ in }
+
+    /// The tab whose name is being edited.
+    @State private var renaming: String?
 
     private var selectedID: String? { items.first(where: \.selected)?.id }
 
@@ -40,7 +63,19 @@ struct TerminalTabStrip: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(items) { item in
-                        TerminalTabButton(item: item, scale: scale) { onSelect(item.id) }
+                        TerminalTabButton(
+                            item: item, scale: scale, editing: renaming == item.id,
+                            onSelect: { onSelect(item.id) },
+                            onBeginRename: { renaming = item.id },
+                            onRename: { text, explicit in
+                                if renaming == item.id { renaming = nil }
+                                onRename(item.id, text, explicit)
+                            },
+                            onRenameCancel: {
+                                if renaming == item.id { renaming = nil }
+                                onRenameCancel(item.id)
+                            },
+                            onPickLabel: { onPickLabel(item.id, $0) })
                             .id(item.id)
                     }
                 }
@@ -63,7 +98,12 @@ struct TerminalTabStrip: View {
 private struct TerminalTabButton: View {
     let item: TerminalTabItem
     let scale: CGFloat
-    let action: () -> Void
+    let editing: Bool
+    let onSelect: () -> Void
+    let onBeginRename: () -> Void
+    let onRename: (String, Bool) -> Void
+    let onRenameCancel: () -> Void
+    let onPickLabel: (String) -> Void
     @State private var hovering = false
 
     private var badge: TerminalTabBadge? { TerminalTabBadge(item.live) }
@@ -72,42 +112,78 @@ private struct TerminalTabButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                PulseDot(pane: item.info, aiOpen: item.aiOpen)
-                if item.number <= 9 {
-                    Text(String(item.number))
-                        .font(Theme.Fonts.mono(9.5 * scale, .medium))
-                        .foregroundStyle(item.selected ? Theme.text3 : Theme.text4)
-                }
+        Group {
+            if editing {
+                // No Button around the field while it edits: the clicks are
+                // the text field's.
+                tab
+            } else {
+                Button(action: click) { tab }
+                    .buttonStyle(.plain)
+            }
+        }
+        .onHover { hovering = $0 }
+        .help(help)
+        .contextMenu {
+            PaneNameMenuItems(choices: item.labelChoices,
+                              onRename: onBeginRename, onPickLabel: onPickLabel)
+        }
+        .accessibilityLabel(accessibilityText)
+        .accessibilityAddTraits(item.selected ? .isSelected : [])
+    }
+
+    /// The first click shows the tab; the second click of a double-click
+    /// renames it, the way a Finder name does. Read from the click itself so
+    /// a double-click selects once and never queues a second keyboard hand-off
+    /// that would pull focus out of the name field.
+    private func click() {
+        if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+            onBeginRename()
+        } else {
+            onSelect()
+        }
+    }
+
+    private var tab: some View {
+        HStack(spacing: 5) {
+            PulseDot(pane: item.info, aiOpen: item.aiOpen)
+            if item.number <= 9 {
+                Text(String(item.number))
+                    .font(Theme.Fonts.mono(9.5 * scale, .medium))
+                    .foregroundStyle(item.selected ? Theme.text3 : Theme.text4)
+            }
+            if editing {
+                PaneTitleField(initial: item.title,
+                               font: Theme.Fonts.ui(11.5 * scale, .semibold),
+                               width: 150 * scale,
+                               onCommit: onRename, onCancel: onRenameCancel)
+            } else {
                 Text(item.title)
                     .font(Theme.Fonts.ui(11.5 * scale, .semibold))
                     .foregroundStyle(item.selected ? Theme.text : Theme.text2)
                     .lineLimit(1)
                     .frame(maxWidth: 200 * scale, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
-                if let badge {
-                    Text(badge.text)
-                        .font(Theme.Fonts.ui(9 * scale, .semibold))
-                        .foregroundStyle(badge.tint)
-                        .lineLimit(1)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(badge.tint.opacity(0.14), in: Capsule())
-                }
             }
-            .padding(.leading, 3)
-            .padding(.trailing, 10)
-            .frame(height: 26 * scale)
-            .background(fill, in: shape)
-            .overlay(shape.stroke(stroke, lineWidth: 1))
-            .contentShape(shape)
+            if let chip = item.chip {
+                PaneLabelChip(text: chip, team: item.label ?? chip, scale: scale)
+            }
+            if let badge {
+                Text(badge.text)
+                    .font(Theme.Fonts.ui(9 * scale, .semibold))
+                    .foregroundStyle(badge.tint)
+                    .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(badge.tint.opacity(0.14), in: Capsule())
+            }
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(help)
-        .accessibilityLabel(accessibilityText)
-        .accessibilityAddTraits(item.selected ? .isSelected : [])
+        .padding(.leading, 3)
+        .padding(.trailing, 10)
+        .frame(height: 26 * scale)
+        .background(fill, in: shape)
+        .overlay(shape.stroke(stroke, lineWidth: 1))
+        .contentShape(shape)
     }
 
     /// The tab on show is the one accent-tinted surface, like a selected
@@ -130,14 +206,148 @@ private struct TerminalTabButton: View {
             ? "第 \(item.number) 個分頁（⌘\(item.number)）"
             : "第 \(item.number) 個分頁"
         var lines = ["\(item.title) — \(position)"]
+        if let label = item.label { lines.append("標明的 AI 帳號：\(label)") }
         if let badge { lines.append(badge.help) }
+        lines.append("雙擊改名；右鍵可改名、標明 AI 帳號")
         return lines.joined(separator: "\n")
     }
 
     private var accessibilityText: String {
         var parts = ["\(item.title)，第 \(item.number) 個分頁"]
+        if let label = item.label { parts.append("AI 帳號 \(label)") }
         if let badge { parts.append(badge.text) }
         return parts.joined(separator: "，")
+    }
+}
+
+// MARK: - A pane's own name and AI-account label (tab and pane header)
+
+/// One row of a pane's 「AI 帳號」 menu (tab right-click, pane ⋯): a
+/// configured team, or 不標明 (`id` ""). Display only — see PaneLabelRules.
+struct PaneLabelChoice: Identifiable, Equatable {
+    /// The team id; "" = 不標明.
+    let id: String
+    let title: String
+    /// The pane's current label (✓).
+    let checked: Bool
+    /// The account the AI CLI in the pane actually runs right now — the
+    /// account menus' 「正在跑」, a hint only.
+    let running: Bool
+}
+
+/// 重新命名… and the 「AI 帳號」 submenu, shared by a tab's right-click menu
+/// and the pane's ⋯ menu (which is how split mode reaches them).
+struct PaneNameMenuItems: View {
+    let choices: [PaneLabelChoice]
+    let onRename: () -> Void
+    let onPickLabel: (String) -> Void
+
+    var body: some View {
+        Button("重新命名…", action: onRename)
+        Menu("AI 帳號") {
+            ForEach(choices.filter { !$0.id.isEmpty }) { choice in
+                Button { onPickLabel(choice.id) } label: {
+                    accountMenuRow(choice.title, chosen: choice.checked, running: choice.running)
+                }
+            }
+            if let none = choices.first(where: { $0.id.isEmpty }) {
+                Divider()
+                Button { onPickLabel("") } label: {
+                    accountMenuRow(none.title, chosen: none.checked, running: false)
+                }
+            }
+        }
+    }
+}
+
+/// One row of an account menu (task, pane, a pane's label): ✓ on the one
+/// chosen, 「正在跑」 on the one actually running.
+@ViewBuilder
+func accountMenuRow(_ title: String, chosen: Bool, running: Bool) -> some View {
+    let text = running ? "\(title) · 正在跑" : title
+    if chosen {
+        Label(text, systemImage: "checkmark")
+    } else {
+        Text(text)
+    }
+}
+
+/// A pane's AI-account label beside its name — the sidebar's account chip
+/// (short alias, mono, accent capsule).
+struct PaneLabelChip: View {
+    let text: String
+    /// The full team id, for the tooltip.
+    let team: String
+    var scale: CGFloat = 1
+
+    var body: some View {
+        Text(text)
+            .font(Theme.Fonts.mono(9 * scale, .medium))
+            .foregroundStyle(Theme.accent)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Theme.accent.opacity(0.14), in: Capsule())
+            .help("標明的 AI 帳號：\(team)（只是標示，不會換掉終端裡的帳號）")
+    }
+}
+
+/// Inline rename of a pane, in its tab or its header. It takes the keyboard
+/// when it appears with the name selected; Return saves, Esc cancels, and a
+/// click elsewhere saves too. An empty name goes back to the default — the
+/// caller stores it through `PaneLabelRules.customTitle`.
+struct PaneTitleField: View {
+    let initial: String
+    let font: Font
+    let width: CGFloat
+    /// (typed text, `explicit`: Return rather than focus moving away).
+    let onCommit: (String, Bool) -> Void
+    let onCancel: () -> Void
+
+    @State private var text: String
+    @State private var done = false
+    @FocusState private var focused: Bool
+
+    init(initial: String, font: Font, width: CGFloat,
+         onCommit: @escaping (String, Bool) -> Void, onCancel: @escaping () -> Void) {
+        self.initial = initial
+        self.font = font
+        self.width = width
+        self.onCommit = onCommit
+        self.onCancel = onCancel
+        _text = State(initialValue: initial)
+    }
+
+    var body: some View {
+        TextField("", text: $text, prompt: Text("終端名稱"))
+            .textFieldStyle(.plain)
+            .font(font)
+            .foregroundStyle(Theme.text)
+            .lineLimit(1)
+            // Its full width in the tab strip (a scroll view proposes none);
+            // a narrow pane header may squeeze it.
+            .frame(minWidth: min(60, width), idealWidth: width, maxWidth: width)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(Theme.terminalBG, in: RoundedRectangle(cornerRadius: Theme.Radius.xs / 2))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xs / 2)
+                .stroke(Theme.accent.opacity(0.55), lineWidth: 1))
+            .focused($focused)
+            .onSubmit { finish { onCommit(text, true) } }
+            .onExitCommand { finish { onCancel() } }
+            .onChange(of: focused) { _, now in
+                if !now { finish { onCommit(text, false) } }
+            }
+            // After this update: SwiftUI applies focus on the next pass.
+            .onAppear { DispatchQueue.main.async { focused = true } }
+    }
+
+    /// Exactly once: Return or Esc removes the field, which then loses focus.
+    private func finish(_ action: () -> Void) {
+        guard !done else { return }
+        done = true
+        action()
     }
 }
 
