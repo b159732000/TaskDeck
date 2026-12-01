@@ -1894,5 +1894,140 @@ check("quota sort: non-Claude rows stay last in claude-quota's order in every mo
 check("quota sort: unsorted, a mid-table non-Claude row drops below the Claude rows",
       quotaOrder(mixedRows, nil) == ["claude", "claude3", "claude-eng", "codex", "opencode", "aigw"])
 
+// MARK: tab mode — tab order, the tab on show, close / step / ⌘N, machine state
+
+func tabsOrder(_ layout: LayoutNode?) -> [String] { TerminalTabRules.order(layout) }
+func tabsShown(_ order: [String], _ active: String?) -> String? {
+    TerminalTabRules.selected(order: order, active: active)
+}
+func tabsStep(_ order: [String], _ from: String?, _ offset: Int) -> String? {
+    TerminalTabRules.step(order: order, from: from, by: offset)
+}
+
+// A | (B over C): A on the left, B above C on the right.
+let tabsLayout: LayoutNode = .split(axis: "h", ratio: 0.5, a: .pane("A"),
+                                    b: .split(axis: "v", ratio: 0.6, a: .pane("B"), b: .pane("C")))
+// (A | B) over (C | D): a 2×2 grid.
+let tabsGrid: LayoutNode = .split(axis: "v", ratio: 0.5,
+                                  a: .split(axis: "h", ratio: 0.5, a: .pane("A"), b: .pane("B")),
+                                  b: .split(axis: "h", ratio: 0.5, a: .pane("C"), b: .pane("D")))
+check("tab mode: tabs follow the layout depth-first, first child first (left→right, top→bottom)",
+      tabsOrder(tabsLayout) == ["A", "B", "C"])
+check("tab mode: a 2×2 grid reads its top row first",
+      tabsOrder(tabsGrid) == ["A", "B", "C", "D"])
+check("tab mode: one pane is one tab; no layout is no tabs",
+      tabsOrder(.pane("A")) == ["A"] && tabsOrder(nil).isEmpty)
+
+let tabsABC = ["A", "B", "C"]
+check("tab mode: the stored tab is on show while it is a tab", tabsShown(tabsABC, "B") == "B")
+check("tab mode: a stale or missing stored tab falls back to the first",
+      tabsShown(tabsABC, "gone") == "A" && tabsShown(tabsABC, nil) == "A" && tabsShown([], "A") == nil)
+check("tab mode: entering selects the pane last focused in split mode",
+      TerminalTabRules.entry(order: tabsABC, lastFocused: "C") == "C")
+check("tab mode: entering after a side pane (never a tab) or no focus selects the first",
+      TerminalTabRules.entry(order: tabsABC, lastFocused: "SIDE") == "A"
+      && TerminalTabRules.entry(order: tabsABC, lastFocused: nil) == "A")
+check("tab mode: closing a tab selects its right-hand neighbour",
+      TerminalTabRules.neighbour(order: tabsABC, closing: "B") == "C"
+      && TerminalTabRules.neighbour(order: tabsABC, closing: "A") == "B")
+check("tab mode: closing the last tab selects the one to its left",
+      TerminalTabRules.neighbour(order: tabsABC, closing: "C") == "B")
+check("tab mode: closing the only tab, or a pane that is no tab, selects nothing",
+      TerminalTabRules.neighbour(order: ["A"], closing: "A") == nil
+      && TerminalTabRules.neighbour(order: tabsABC, closing: "SIDE") == nil)
+let tabsAfterClose = LayoutOps.remove(tabsLayout, target: "B")
+check("tab mode: after closing the tab on show, its neighbour is on show in what remains",
+      tabsOrder(tabsAfterClose) == ["A", "C"]
+      && tabsShown(tabsOrder(tabsAfterClose),
+                   TerminalTabRules.neighbour(order: tabsABC, closing: "B")) == "C")
+check("tab mode: next / previous move one tab",
+      tabsStep(tabsABC, "A", 1) == "B" && tabsStep(tabsABC, "C", -1) == "B")
+check("tab mode: next wraps from the last tab to the first, previous from the first to the last",
+      tabsStep(tabsABC, "C", 1) == "A" && tabsStep(tabsABC, "A", -1) == "C")
+check("tab mode: stepping from a stale tab counts from the one on show (the first)",
+      tabsStep(tabsABC, "gone", 1) == "B" && tabsStep(tabsABC, nil, -1) == "C")
+check("tab mode: steps longer than the strip still wrap",
+      tabsStep(tabsABC, "A", 4) == "B" && tabsStep(tabsABC, "A", -4) == "C")
+check("tab mode: one tab steps to itself; no tabs step nowhere",
+      tabsStep(["A"], "A", 1) == "A" && tabsStep(["A"], "A", -1) == "A" && tabsStep([], nil, 1) == nil)
+check("tab mode: ⌘1–⌘9 pick the tab at that position",
+      TerminalTabRules.tab(order: tabsABC, number: 1) == "A"
+      && TerminalTabRules.tab(order: tabsABC, number: 3) == "C")
+check("tab mode: ⌘N past the last tab, or ⌘0, picks nothing",
+      TerminalTabRules.tab(order: tabsABC, number: 4) == nil
+      && TerminalTabRules.tab(order: tabsABC, number: 9) == nil
+      && TerminalTabRules.tab(order: tabsABC, number: 0) == nil)
+
+// A machine-state file as the app wrote it before tab mode (ids shortened).
+let tabsLegacyState = """
+{
+  "chromeWindowIDs" : [
+    1437067049
+  ],
+  "layout" : {
+    "split" : {
+      "a" : {
+        "pane" : {
+          "_0" : "D197384B"
+        }
+      },
+      "axis" : "v",
+      "b" : {
+        "pane" : {
+          "_0" : "4CFEBAF3"
+        }
+      },
+      "ratio" : 0.8623319575471697
+    }
+  },
+  "panes" : [
+    {
+      "autoStart" : true,
+      "extraArgs" : "--dangerously-skip-permissions",
+      "id" : "D197384B",
+      "kind" : "ai",
+      "sessionID" : "0c05362c-5ba0-4c0c-95e3-6f8db40c4b95",
+      "team" : "claude-eng",
+      "title" : "claude-eng"
+    },
+    {
+      "autoStart" : false,
+      "id" : "4CFEBAF3",
+      "kind" : "shell",
+      "title" : "shell"
+    }
+  ],
+  "primaryTeam" : "claude-eng"
+}
+"""
+let tabsEncoder = JSONEncoder()
+tabsEncoder.outputFormatting = [.prettyPrinted, .sortedKeys] // = TaskStore.saveMachineState
+let tabsLegacy = try? JSONDecoder().decode(TaskMachineState.self, from: Data(tabsLegacyState.utf8))
+check("tab mode: a state file from before tab mode decodes as split, layout and panes intact",
+      tabsLegacy != nil && tabsLegacy?.viewMode == nil && tabsLegacy?.activeTab == nil
+      && tabsLegacy?.isTabMode == false
+      && tabsOrder(tabsLegacy?.layout) == ["D197384B", "4CFEBAF3"]
+      && tabsLegacy?.panes.map(\.title) == ["claude-eng", "shell"]
+      && tabsLegacy?.primaryTeam == "claude-eng"
+      && tabsLegacy?.rememberedChromeWindows == [1437067049])
+let tabsLegacyRewritten = tabsLegacy.flatMap { try? tabsEncoder.encode($0) }
+    .flatMap { String(data: $0, encoding: .utf8) }
+check("tab mode: saving a split task writes the file byte for byte as before",
+      tabsLegacyRewritten == tabsLegacyState)
+var tabsState = tabsLegacy ?? TaskMachineState()
+tabsState.viewMode = TerminalTabRules.tabsMode
+tabsState.activeTab = "4CFEBAF3"
+let tabsSaved = (try? tabsEncoder.encode(tabsState)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+let tabsReloaded = try? JSONDecoder().decode(TaskMachineState.self, from: Data(tabsSaved.utf8))
+check("tab mode: the mode and the tab on show survive a save and reload",
+      tabsReloaded == tabsState && tabsReloaded?.isTabMode == true
+      && tabsReloaded?.activeTab == "4CFEBAF3"
+      && tabsSaved.contains("\"viewMode\" : \"tabs\"") && tabsSaved.contains("\"activeTab\" : \"4CFEBAF3\""))
+check("tab mode: the layout tree is untouched by tab mode (back to split = the old split)",
+      tabsReloaded?.layout == tabsLegacy?.layout)
+var tabsUnknown = tabsState
+tabsUnknown.viewMode = "grid"
+check("tab mode: an unknown view mode reads as split", !tabsUnknown.isTabMode && !TaskMachineState().isTabMode)
+
 print(failures == 0 ? "\nALL PASS" : "\n\(failures) FAILURE(S)")
 exit(failures == 0 ? 0 : 1)

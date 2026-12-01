@@ -254,6 +254,11 @@ final class AppModel: ObservableObject {
         if let s = sessions[slug] { return s }
         let s = TaskSession(slug: slug, app: self)
         sessions[slug] = s
+        // A task already in tab mode wants its tab badges now, not at the
+        // next status refresh. Deferred: this runs inside a view's body.
+        if s.isTabMode {
+            DispatchQueue.main.async { [weak self] in self?.refreshPaneLive() }
+        }
         return s
     }
 
@@ -1276,6 +1281,7 @@ final class AppModel: ObservableObject {
                                   unseenBackground: GroupingRules.unseenBackgroundOutput(taskSignals),
                                   lastActivity: lastActivity)
         }
+        refreshPaneLive(now: now)
         reconcilePriorityAlerts(current: cache, allowTriggers: allowPriorityAlertTriggers)
         guard !Self.derivedCachesEqual(derivedCache, cache) else { return false }
         objectWillChange.send()
@@ -1410,6 +1416,33 @@ final class AppModel: ObservableObject {
     /// What the task's AI is doing right now — the badge on a 長期運行 row,
     /// where the lane itself never moves.
     func liveState(_ slug: String) -> LiveState { derivedCache[slug]?.live ?? .quiet }
+
+    /// Per grid terminal of a task in tab mode (spec id → state; absent =
+    /// quiet): what the AI in it is doing, so a background tab that runs, owes
+    /// a reply or waits on a permission prompt shows it on the strip. The same
+    /// signal and acks as the sidebar, one session per pane: the session the
+    /// pane last reported (`PaneSessionFiles`), else the one it was started
+    /// with. Only tasks in tab mode are tracked — the strip is the one reader.
+    @Published private(set) var paneLive: [String: LiveState] = [:]
+
+    /// Recomputed with the sidebar's derived values (status snapshot, rescan,
+    /// ack) and when a task enters tab mode.
+    func refreshPaneLive(now: Date = Date()) {
+        var next: [String: LiveState] = [:]
+        let reports = Paths.paneSessionsDir
+        for session in sessions.values where session.isTabMode && !session.deleted {
+            for spec in session.machine.panes where spec.location != "side" {
+                let reported = PaneSessionFiles.read(directory: reports, paneID: spec.id)?.sid
+                guard let sid = reported ?? spec.sessionID?.lowercased(),
+                      let entry = statusEntry(sid: sid, now: now) else { continue }
+                let signal = SessionSignal(state: entry.state, ts: entry.ts,
+                                           acked: (ackedAI[sid] ?? .distantPast) >= entry.ts)
+                let state = GroupingRules.liveState([signal], now: now)
+                if state != .quiet { next[spec.id] = state }
+            }
+        }
+        if next != paneLive { paneLive = next }
+    }
 
     /// Cached last-activity instant — a STABLE sort key for the sidebar.
     /// (Sorting by silence() embedded a fresh now() in every comparison, so
@@ -2009,8 +2042,15 @@ final class TaskSession: ObservableObject {
     private var suppressSave = false
 
     @Published var machine: TaskMachineState {
-        didSet { scheduleMachineSave() }
+        didSet {
+            scheduleMachineSave()
+            tabsMenu.sync(machine)
+        }
     }
+
+    /// What the 終端 menu needs of this task (tab mode, tab count), kept apart
+    /// so the menu bar rebuilds only when those change.
+    let tabsMenu = TerminalTabsMenuState()
 
     @Published var focusedSpecID: String?
 
@@ -2056,6 +2096,8 @@ final class TaskSession: ObservableObject {
         noteText = loaded
         baseText = loaded
         machine = app.store.machineState(slug)
+        tabsMenu.session = self
+        tabsMenu.sync(machine)
         autoStartPanes()
     }
 
@@ -2330,6 +2372,9 @@ final class TaskSession: ObservableObject {
             } else {
                 machine.layout = .pane(spec.id)
             }
+            // Tab mode: the new terminal joins the layout as always and is
+            // the tab on show.
+            if isTabMode { showNewTab(spec.id) }
         }
         focusedSpecID = spec.id
         // Persist BEFORE spawning: the note manifest (AI session id) and the
@@ -2348,6 +2393,7 @@ final class TaskSession: ObservableObject {
         } else {
             machine.layout = .pane(spec.id)
         }
+        if isTabMode { showNewTab(spec.id) }
         focusedSpecID = spec.id
         startPane(spec)
     }
@@ -2406,6 +2452,11 @@ final class TaskSession: ObservableObject {
     }
 
     func closePane(_ spec: PaneSpec) {
+        // Tab mode: closing the tab on show hands over to its neighbour —
+        // worked out before the layout loses the pane.
+        let closingShownTab = isTabMode && selectedTab == spec.id
+        let neighbour = closingShownTab
+            ? TerminalTabRules.neighbour(order: tabOrder, closing: spec.id) : nil
         if let info = app.paneRuntime[spec.id] {
             var k = WireMessage(type: "remove")
             k.paneID = info.id
@@ -2417,6 +2468,13 @@ final class TaskSession: ObservableObject {
             machine.layout = LayoutOps.remove(layout, target: spec.id)
         }
         if focusedSpecID == spec.id { focusedSpecID = nil }
+        if closingShownTab {
+            machine.activeTab = neighbour
+            if let neighbour {
+                focus(.terminal, spec: neighbour)
+                requestTerminalFocus(neighbour)
+            }
+        }
         // The pane's session report dies with it (spec ids are never reused).
         PaneSessionFiles.remove(directory: Paths.paneSessionsDir, paneID: spec.id)
     }
@@ -2460,4 +2518,114 @@ final class TaskSession: ObservableObject {
         machine.layout = LayoutOps.setRatio(layout, at: path, to: ratio)
     }
 
+    // MARK: - Tab mode (分頁)
+    //
+    // The grid panes one at a time behind a tab strip instead of the split
+    // tree. Per task, in the machine state (`viewMode` / `activeTab`); the
+    // rules are TerminalTabRules. Tab mode reads the layout for the order and
+    // never edits it: panes still join and leave the tree exactly as in split
+    // mode, so going back to split shows the old layout.
+
+    var isTabMode: Bool { machine.isTabMode }
+
+    /// The grid panes as tabs, in layout order (side panes are never tabs).
+    var tabOrder: [String] { TerminalTabRules.order(machine.layout) }
+
+    /// The tab on show; a stale or unset `activeTab` means the first.
+    var selectedTab: String? {
+        TerminalTabRules.selected(order: tabOrder, active: machine.activeTab)
+    }
+
+    func toggleTabMode() { setTabMode(!isTabMode) }
+
+    /// Entering selects the pane last focused in split mode (else the first);
+    /// leaving keeps that pane focused in the split. Either way the terminal
+    /// views are rebuilt once, so the keyboard is handed back to the pane on
+    /// show when it was in a terminal before.
+    func setTabMode(_ on: Bool) {
+        guard on != isTabMode else { return }
+        var next = machine
+        let shown: String?
+        if on {
+            shown = TerminalTabRules.entry(order: tabOrder, lastFocused: focusedSpecID)
+            next.viewMode = TerminalTabRules.tabsMode
+            next.activeTab = shown
+        } else {
+            shown = selectedTab
+            next.viewMode = nil
+            next.activeTab = nil
+        }
+        machine = next
+        if on { app.refreshPaneLive() }
+        guard let shown else { return }
+        if focusedSpecID != shown { focusedSpecID = shown }
+        if focusZone == .terminal { requestTerminalFocus(shown) }
+    }
+
+    /// A tab click, ⇧⌘[ / ⇧⌘] or ⌘N: show that pane and give its terminal
+    /// the keyboard (also when it was already on show — a click on the tab
+    /// takes the keyboard back from the notes).
+    func selectTab(_ id: String) {
+        guard isTabMode, tabOrder.contains(id) else { return }
+        if machine.activeTab != id { machine.activeTab = id }
+        focus(.terminal, spec: id)
+        requestTerminalFocus(id)
+    }
+
+    /// ⇧⌘] (+1) / ⇧⌘[ (−1), wrapping around.
+    func stepTab(_ offset: Int) {
+        guard isTabMode,
+              let id = TerminalTabRules.step(order: tabOrder, from: machine.activeTab, by: offset)
+        else { return }
+        selectTab(id)
+    }
+
+    /// ⌘1–⌘9.
+    func selectTab(number: Int) {
+        guard isTabMode, let id = TerminalTabRules.tab(order: tabOrder, number: number) else { return }
+        selectTab(id)
+    }
+
+    /// A pane just added in tab mode is the tab on show. Its terminal view
+    /// appears once the daemon has spawned it; the focus request waits for it.
+    private func showNewTab(_ id: String) {
+        machine.activeTab = id
+        requestTerminalFocus(id)
+    }
+
+    /// Ask one terminal to take the keyboard: the pane's TerminalHostView
+    /// makes it first responder once per request. Requests expire, so a view
+    /// rebuilt long after (a reconnect, coming back to the task) never steals
+    /// the keyboard on an old switch.
+    struct TerminalFocusRequest: Equatable {
+        let specID: String
+        let serial: UInt64
+        let expires: Date
+    }
+    @Published private(set) var terminalFocusRequest: TerminalFocusRequest?
+    private var terminalFocusSerial: UInt64 = 0
+
+    func requestTerminalFocus(_ specID: String) {
+        terminalFocusSerial &+= 1
+        terminalFocusRequest = TerminalFocusRequest(
+            specID: specID, serial: terminalFocusSerial, expires: Date().addingTimeInterval(5))
+    }
+}
+
+/// What the 終端 menu shows for the key window's task: tab mode and the tab
+/// count. A TaskSession publishes on every keystroke in its note; this object
+/// publishes only when these two change, so the menu bar (which observes it
+/// through @FocusedObject) is rebuilt then and at no other time.
+@MainActor
+final class TerminalTabsMenuState: ObservableObject {
+    @Published private(set) var isTabMode = false
+    @Published private(set) var tabCount = 0
+    weak var session: TaskSession?
+
+    func sync(_ machine: TaskMachineState) {
+        let tabs = machine.isTabMode
+        let count = TerminalTabRules.order(machine.layout).count
+        if tabs != isTabMode { isTabMode = tabs }
+        if count != tabCount { tabCount = count }
+    }
 }

@@ -308,6 +308,13 @@ struct TerminalHostView: NSViewRepresentable {
     /// `Theme.terminalAnsi` as fallback.
     let palette: [(UInt8, UInt8, UInt8)]
     let allowMouseModeRecovery: Bool
+    /// false = a background tab in tab mode: still attached and sized with
+    /// the others, but hidden from drawing, clicks and the keyboard
+    /// (`TerminalStack`).
+    var visible = true
+    /// This pane's pending "take the keyboard" request (a tab switch, see
+    /// `TaskSession.requestTerminalFocus`). Each serial is applied once.
+    var focusSerial: UInt64? = nil
     let onFocus: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -334,6 +341,8 @@ struct TerminalHostView: NSViewRepresentable {
         }
         context.coordinator.attach(tv: tv, client: client, paneID: paneID,
                                    allowMouseModeRecovery: allowMouseModeRecovery)
+        TerminalStack.setVisible(tv, visible)
+        context.coordinator.applyFocusRequest(focusSerial, to: tv, visible: visible)
         return tv
     }
 
@@ -348,6 +357,8 @@ struct TerminalHostView: NSViewRepresentable {
         (nsView as? GlassTerminalView)?.onFocus = { [weak coordinator = context.coordinator] in
             coordinator?.didFocus()
         }
+        TerminalStack.setVisible(nsView, visible)
+        context.coordinator.applyFocusRequest(focusSerial, to: nsView, visible: visible)
     }
 
     static func dismantleNSView(_ nsView: TerminalView, coordinator: Coordinator) {
@@ -409,6 +420,17 @@ struct TerminalHostView: NSViewRepresentable {
 
         func updateOnFocus(_ handler: @escaping () -> Void) {
             appOnFocus = handler
+        }
+
+        /// The last focus request this view acted on: a re-render carrying
+        /// the same request must not pull the keyboard back after the user
+        /// clicked elsewhere.
+        private var appliedFocusSerial: UInt64?
+
+        func applyFocusRequest(_ serial: UInt64?, to view: NSView, visible: Bool) {
+            guard visible, let serial, serial != appliedFocusSerial else { return }
+            appliedFocusSerial = serial
+            TerminalStack.focus(view)
         }
 
         func didFocus() {
@@ -792,7 +814,9 @@ struct TerminalHostView: NSViewRepresentable {
         // MARK: TerminalViewDelegate
 
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
-            guard source === tv, !paneID.isEmpty else { return }
+            guard source === tv, !paneID.isEmpty,
+                  TerminalStack.acceptsInput(from: source, rawTransport: transport == .raw)
+            else { return }
             var m = WireMessage(type: "input")
             m.paneID = paneID
             m.setData(Array(data))
@@ -1083,7 +1107,10 @@ struct TerminalHostView: NSViewRepresentable {
     }
 }
 
-/// Recursive split-tree renderer with draggable dividers.
+/// The task's grid terminals: the recursive split tree with draggable
+/// dividers (分割), or in tab mode (分頁) the same panes one at a time behind
+/// a tab strip. Moving between the two rebuilds the terminal views once, like
+/// a task switch (the daemon replays them); switching tabs never does.
 struct TerminalGridView: View {
     @EnvironmentObject var session: TaskSession
     @EnvironmentObject var model: AppModel
@@ -1093,9 +1120,15 @@ struct TerminalGridView: View {
             if let layout = session.machine.layout {
                 // Trailing gutter comes from the 8pt divider handle, so the
                 // grid↔notes gap matches every other 8pt margin.
-                LayoutNodeView(node: layout, path: [])
-                    .padding(.leading, 8)
-                    .padding(.vertical, 8)
+                Group {
+                    if session.machine.isTabMode {
+                        TerminalTabsView(order: TerminalTabRules.order(layout))
+                    } else {
+                        LayoutNodeView(node: layout, path: [])
+                    }
+                }
+                .padding(.leading, 8)
+                .padding(.vertical, 8)
             } else {
                 VStack(spacing: 16) {
                     Image(systemName: "terminal")
@@ -1111,6 +1144,49 @@ struct TerminalGridView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+}
+
+/// Tab mode: the strip, then every grid pane stacked in one frame with only
+/// the selected one shown. The others stay built and attached — switching is
+/// instant, scrollback stays, and every PTY keeps the one size — but they are
+/// invisible, take no clicks (SwiftUI) and are hidden from AppKit drawing,
+/// hit-testing and the keyboard (`TerminalHostView.visible`). The layout tree
+/// only supplies the order; nothing here edits it.
+private struct TerminalTabsView: View {
+    @EnvironmentObject var session: TaskSession
+    @EnvironmentObject var model: AppModel
+    let order: [String]
+
+    var body: some View {
+        let selected = TerminalTabRules.selected(order: order, active: session.machine.activeTab)
+        VStack(spacing: 4) {
+            TerminalTabStrip(
+                items: order.enumerated().map { index, id in
+                    item(id, number: index + 1, selected: id == selected)
+                },
+                scale: model.uiScale
+            ) { session.selectTab($0) }
+            ZStack {
+                ForEach(order, id: \.self) { id in
+                    let shown = id == selected
+                    PaneContainerView(specID: id, visible: shown)
+                        .opacity(shown ? 1 : 0)
+                        .allowsHitTesting(shown)
+                        .accessibilityHidden(!shown)
+                        .zIndex(shown ? 1 : 0)
+                }
+            }
+        }
+    }
+
+    private func item(_ id: String, number: Int, selected: Bool) -> TerminalTabItem {
+        TerminalTabItem(id: id, number: number,
+                        title: session.spec(id)?.title ?? "?",
+                        info: model.paneRuntime[id],
+                        aiOpen: model.paneActivity[id]?.kind == .ai,
+                        live: model.paneLive[id] ?? .quiet,
+                        selected: selected)
     }
 }
 
@@ -1188,137 +1264,26 @@ private struct DividerHandle: View {
     }
 }
 
-/// Status dot with an optional slow expanding ring — the only ambient motion
-/// in the app, reserved for "an AI CLI is open in this terminal".
-///
-/// The ring is a Core Animation layer animation (`PulseRing`), not a SwiftUI
-/// `repeatForever`. Animating `.frame` + stroke colour in SwiftUI re-ran
-/// layout for the ring and re-diffed the whole window's display list on every
-/// frame (~120/s) — ~30% of a core all day with two AI panes open. A
-/// CAAnimation is ticked by the render server; the main thread does nothing
-/// per frame, and an occluded window costs nothing at all.
-private struct PulseDot: View {
-    let color: SwiftUI.Color
-    let active: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ZStack {
-            PulseRing(color: color, active: active && !reduceMotion)
-            Circle().fill(color).frame(width: 7, height: 7)
-        }
-        .frame(width: PulseRingView.size, height: PulseRingView.size)
-    }
-}
-
-/// The expanding ring behind `PulseDot`: a 1.5 pt stroked circle scaled
-/// 7 → 17 pt while fading 0.6 → 0 over 1.8 s, repeating. Invisible (model
-/// opacity 0, no animation attached) while `active` is false.
-private struct PulseRing: NSViewRepresentable {
-    let color: SwiftUI.Color
-    let active: Bool
-
-    func makeNSView(context: Context) -> PulseRingView { PulseRingView() }
-
-    func updateNSView(_ view: PulseRingView, context: Context) {
-        view.apply(color: NSColor(color), active: active)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PulseRingView,
-                      context: Context) -> CGSize? {
-        CGSize(width: PulseRingView.size, height: PulseRingView.size)
-    }
-}
-
-private final class PulseRingView: NSView {
-    static let size: CGFloat = 17
-    static let dotSize: CGFloat = 7
-    private static let animationKey = "pulse"
-
-    private let ring = CAShapeLayer()
-    private var active = false
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        ring.fillColor = nil
-        ring.lineWidth = 1.5
-        ring.opacity = 0
-        ring.bounds = CGRect(x: 0, y: 0, width: Self.size, height: Self.size)
-        ring.path = CGPath(ellipseIn: ring.bounds.insetBy(dx: 0.75, dy: 0.75), transform: nil)
-        // No implicit 0.25 s fades when the model colour/opacity/position change.
-        ring.actions = ["opacity": NSNull(), "strokeColor": NSNull(), "position": NSNull(),
-                        "transform": NSNull(), "contentsScale": NSNull()]
-        layer?.addSublayer(ring)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override var intrinsicContentSize: NSSize { NSSize(width: Self.size, height: Self.size) }
-
-    /// Decoration only: clicks fall through to the pane header's tap gesture.
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if ring.superlayer == nil { layer?.addSublayer(ring) }
-        ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        syncContentsScale()
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        syncContentsScale()
-    }
-
-    private func syncContentsScale() {
-        ring.contentsScale = window?.backingScaleFactor ?? 2
-    }
-
-    func apply(color: NSColor, active: Bool) {
-        ring.strokeColor = color.cgColor
-        guard active != self.active else { return }
-        self.active = active
-        if active {
-            ring.add(Self.makePulse(), forKey: Self.animationKey)
-        } else {
-            ring.removeAnimation(forKey: Self.animationKey)
-        }
-    }
-
-    private static func makePulse() -> CAAnimation {
-        let scale = CABasicAnimation(keyPath: "transform.scale")
-        scale.fromValue = dotSize / size
-        scale.toValue = 1.0
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.6
-        fade.toValue = 0.0
-        let group = CAAnimationGroup()
-        group.animations = [scale, fade]
-        for animation in [scale, fade] { animation.duration = 1.8 }
-        group.duration = 1.8
-        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        group.repeatCount = .infinity
-        return group
-    }
-}
-
 struct PaneContainerView: View {
     @EnvironmentObject var session: TaskSession
     @EnvironmentObject var model: AppModel
     let specID: String
+    /// false = a background tab in tab mode (see TerminalTabsView).
+    var visible = true
 
     private var spec: PaneSpec? { session.spec(specID) }
     private var info: PaneInfo? { model.paneRuntime[specID] }
     /// 邊框高亮只屬於當前焦點區：點了筆記，terminal 的高亮就讓位。
     private var focused: Bool {
         session.focusedSpecID == specID && session.focusZone == .terminal
+    }
+    /// The pending "take the keyboard" request when it is this pane's. It
+    /// expires so a terminal view rebuilt much later (a reconnect, coming
+    /// back to the task) cannot pull the keyboard away from the notes.
+    private var focusSerial: UInt64? {
+        guard let request = session.terminalFocusRequest, request.specID == specID,
+              request.expires > Date() else { return nil }
+        return request.serial
     }
     /// 記到 AI Session 紀錄: the sheet (remark and/or picking a session) and
     /// the short confirmation shown in the header afterwards.
@@ -1335,6 +1300,8 @@ struct PaneContainerView: View {
                                      palette: model.ansiPalette ?? Theme.terminalAnsi,
                                      allowMouseModeRecovery:
                                          spec?.team?.caseInsensitiveCompare("opencode") == .orderedSame,
+                                     visible: visible,
+                                     focusSerial: focusSerial,
                                      onFocus: { session.focus(.terminal, spec: specID) })
                         .id("\(info.id):\(model.daemonConnectionGeneration)")
                         .padding(.leading, 6)
@@ -1395,11 +1362,8 @@ struct PaneContainerView: View {
     private var header: some View {
         HStack(spacing: 7) {
             // Green = alive; teal + a slow ring = an AI CLI is open here;
-            // red = the pane exited.
-            let aiOpen = model.paneActivity[specID]?.kind == .ai
-            PulseDot(color: info == nil ? Theme.text4
-                        : (info!.running ? (aiOpen ? Theme.Lane.ai : Theme.good) : Theme.crit),
-                     active: aiOpen && info?.running == true)
+            // red = the pane exited. The tab strip shows the same dot.
+            PulseDot(pane: info, aiOpen: model.paneActivity[specID]?.kind == .ai)
             Text(spec?.title ?? "?")
                 .font(Theme.Fonts.ui(11 * model.uiScale, .semibold))
                 .foregroundStyle(Theme.text2)

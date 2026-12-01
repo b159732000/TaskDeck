@@ -1195,6 +1195,10 @@ struct TaskDetailView: View {
                 }
                 Spacer()
                 ResourceMenu()
+                // 分割／分頁: how the grid shows its terminals (per task).
+                TerminalViewModeToggle(isTabMode: session.machine.isTabMode) {
+                    session.toggleTabMode()
+                }
                 NewPaneMenu(labelStyle: .toolbar)
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -1235,6 +1239,9 @@ struct TaskDetailView: View {
         }
         .background(Theme.windowBG.ignoresSafeArea(edges: .top)) // titlebar seam
         .dismissPriorityAlertOnTaskInteraction(slug)
+        // The 終端 menu (tab mode, ⇧⌘[ / ⇧⌘] / ⌘1–⌘9) acts on the key
+        // window's task.
+        .focusedSceneObject(session.tabsMenu)
     }
 }
 

@@ -188,3 +188,12 @@ instead of `.system(size:)` and literal colours in new UI.
 - `taskdeckctl attach` (Ctrl-] detaches) mirrors a daemon pane onto a real
   tty; the "open in iTerm2" menu item builds on it. Both views share one
   PTY; on resize, last writer wins.
+- Tab mode (分頁, James 2026-12-01), per task: machine state `viewMode:
+  "tabs"` (absent = split) shows the grid panes one at a time behind a tab
+  strip; `activeTab` is the pane on show. Rules in `TerminalTabRules` (layout
+  order, stale → first, close → right neighbour else left, ⇧⌘] / ⇧⌘[ wrap,
+  ⌘1–⌘9). It never edits `layout` and side panes are never tabs. Every tab's
+  terminal view stays attached, stacked in one frame (no rebuild on a switch,
+  one PTY size); a background one is `isHidden`, gives up first responder and
+  sends no input (`TerminalStack`). Tab badges (在跑 / 新輸出 / 要授權) come
+  from `AppModel.paneLive`, computed only for tasks in tab mode.

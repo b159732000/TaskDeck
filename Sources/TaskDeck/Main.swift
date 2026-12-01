@@ -43,6 +43,41 @@ private struct SidebarSearchCommands: Commands {
     }
 }
 
+/// 終端 menu: the key window's task's 分割／分頁 switch and the tab shortcuts
+/// (⇧⌘] / ⇧⌘[ wrap around, ⌘1–⌘9 jump; none of them was bound before). The
+/// tab items act only in tab mode and grey out otherwise. Reads the task's
+/// TerminalTabsMenuState rather than the session, so typing in the note never
+/// rebuilds the menu bar.
+private struct TerminalTabCommands: Commands {
+    @FocusedObject private var tabs: TerminalTabsMenuState?
+
+    private var tabMode: Bool { tabs?.isTabMode == true }
+
+    var body: some Commands {
+        CommandMenu("終端") {
+            Toggle("分頁顯示", isOn: Binding(
+                get: { tabs?.isTabMode ?? false },
+                set: { tabs?.session?.setTabMode($0) }
+            ))
+            .disabled(tabs == nil)
+            Divider()
+            Button("下一個分頁") { tabs?.session?.stepTab(1) }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+                .disabled(!tabMode)
+            Button("上一個分頁") { tabs?.session?.stepTab(-1) }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+                .disabled(!tabMode)
+            Menu("跳到分頁") {
+                ForEach(1...9, id: \.self) { number in
+                    Button("第 \(number) 個分頁") { tabs?.session?.selectTab(number: number) }
+                        .keyboardShortcut(KeyEquivalent(Character(String(number))), modifiers: .command)
+                        .disabled(!tabMode || (tabs?.tabCount ?? 0) < number)
+                }
+            }
+        }
+    }
+}
+
 /// View-size and appearance menu items. The ✓ marks read the keys AppModel
 /// persists (its didSet writes them), not the model itself, so the main menu
 /// is rebuilt only when the appearance changes — not on every model update.
@@ -116,6 +151,7 @@ struct TaskDeckApp: App {
             }
             AppearanceCommands(model: model)
             SidebarSearchCommands()
+            TerminalTabCommands()
         }
 
         WindowGroup("任務", id: "task", for: String.self) { $slug in

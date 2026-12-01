@@ -173,10 +173,21 @@ public struct TaskMachineState: Codable, Equatable, Sendable {
     /// compatibility.)
     public var chromeWindowID: Int?
     public var chromeWindowIDs: [Int]?
+    /// How the grid shows its terminals: nil = split (分割, the original
+    /// look); `TerminalTabRules.tabsMode` = one at a time behind a tab strip
+    /// (分頁). Optional and absent while split, so a split task's file is
+    /// exactly what it was before tab mode existed.
+    public var viewMode: String?
+    /// The grid pane on show in tab mode (a spec id). nil or stale = the first
+    /// tab (`TerminalTabRules.selected`); cleared when the task goes back to
+    /// split.
+    public var activeTab: String?
 
     public var rememberedChromeWindows: [Int] {
         chromeWindowIDs ?? chromeWindowID.map { [$0] } ?? []
     }
+
+    public var isTabMode: Bool { viewMode == TerminalTabRules.tabsMode }
 
     public init() {
         panes = []
@@ -184,6 +195,8 @@ public struct TaskMachineState: Codable, Equatable, Sendable {
         primaryTeam = nil
         chromeWindowID = nil
         chromeWindowIDs = nil
+        viewMode = nil
+        activeTab = nil
     }
 }
 
