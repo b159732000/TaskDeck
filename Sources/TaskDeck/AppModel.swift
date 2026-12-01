@@ -13,7 +13,13 @@ final class AppModel: ObservableObject {
     /// relaunch used to land on the first active task): see
     /// `LaunchSelectionRules`.
     @Published var selection: String? {
-        didSet { if selection != oldValue { rememberSelection() } }
+        didSet {
+            guard selection != oldValue else { return }
+            rememberSelection()
+            // The task now on screen may be in tab mode: its tab on show
+            // counts as seen. Deferred — a selection can change mid-update.
+            DispatchQueue.main.async { [weak self] in self?.refreshPaneLive() }
+        }
     }
     /// specID → live pane info (across all tasks).
     @Published var paneRuntime: [String: PaneInfo] = [:]
@@ -106,6 +112,17 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(raw, forKey: "ackedAI")
         }
     }
+    /// The tab strip's own "seen" mark: sessionID → the stamp of the newest
+    /// signal that was on show in a tab (`TabSeenRules`). Only the strip
+    /// reads it; looking at a tab never touches `ackedAI`, so the sidebar's
+    /// 等你 / 已讀 stays James's explicit decision. Kept and pruned like
+    /// `ackedAI`, so a relaunch does not re-light a chip already seen.
+    private var tabSeenAI: [String: Date] = [:] {
+        didSet {
+            let raw = tabSeenAI.mapValues { $0.timeIntervalSince1970 }
+            UserDefaults.standard.set(raw, forKey: "tabSeenAI")
+        }
+    }
 
     private var statusWatcher: DispatchSourceFileSystemObject?
     private var statusFD: Int32 = -1
@@ -135,6 +152,9 @@ final class AppModel: ObservableObject {
                                                from: Data(contentsOf: Self.orderFile))) ?? []
         if let raw = UserDefaults.standard.dictionary(forKey: "ackedAI") as? [String: Double] {
             ackedAI = raw.mapValues { Date(timeIntervalSince1970: $0) }
+        }
+        if let raw = UserDefaults.standard.dictionary(forKey: "tabSeenAI") as? [String: Double] {
+            tabSeenAI = raw.mapValues { Date(timeIntervalSince1970: $0) }
         }
         // Night Lane became the factory look with the redesign. Users still on
         // the old factory preset move once; a preset chosen on purpose stays,
@@ -211,10 +231,24 @@ final class AppModel: ObservableObject {
 
         // Reload notes the instant the app regains focus (e.g. switching back
         // from Obsidian), so external edits feel live rather than ≤20s late.
+        // Coming back also puts the key window's tab on show again: the strip
+        // counts it as seen now, not at the next status reload.
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.reloadOpenNotes() }
+            Task { @MainActor in
+                self?.reloadOpenNotes()
+                self?.refreshPaneLive()
+            }
+        }
+        // Moving between the main window and a task popout changes which task
+        // is on screen without the app being reactivated. Whichever of the
+        // two notifications comes last sees both the active app and its key
+        // window, so the tab on show is marked either way.
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshPaneLive() }
         }
     }
 
@@ -1386,15 +1420,18 @@ final class AppModel: ObservableObject {
     /// key. This avoids suppressing alerts while the user works in a different
     /// task popout (and recognizes a popout already showing this same task).
     private func isCurrentlyViewing(_ task: TaskNote) -> Bool {
-        guard let app = NSApp, app.isActive, let window = app.keyWindow else { return false }
-        switch window.frameAutosaveName {
-        case "JamesDesk.main":
-            return selection == task.id
-        case "JamesDesk.task.\(task.id)":
-            return true
-        default:
-            return false
-        }
+        taskOnScreen() == task.id
+    }
+
+    /// The task on screen in the key window of the active app: the main
+    /// window's selection, or the task a popout shows. nil when another app
+    /// is in front or a window without a task is key (settings, a sheet).
+    private func taskOnScreen() -> String? {
+        guard let app = NSApp, app.isActive, let window = app.keyWindow else { return nil }
+        let name = window.frameAutosaveName
+        if name == "JamesDesk.main" { return selection }
+        let popout = "JamesDesk.task."
+        return name.hasPrefix(popout) ? String(name.dropFirst(popout.count)) : nil
     }
 
     private static func derivedCachesEqual(_ lhs: [String: Derived],
@@ -1467,28 +1504,41 @@ final class AppModel: ObservableObject {
     /// Per grid terminal of a task in tab mode (spec id → state; absent =
     /// quiet): what the AI in it is doing, so a background tab that runs, owes
     /// a reply or waits on a permission prompt shows it on the strip. The same
-    /// signal and acks as the sidebar, one session per pane: the session the
-    /// pane last reported (`PaneSessionFiles`), else the one it was started
-    /// with. Only tasks in tab mode are tracked — the strip is the one reader.
+    /// signal as the sidebar, one session per pane: the session the pane last
+    /// reported (`PaneSessionFiles`), else the one it was started with. Seen
+    /// = the sidebar's ack OR the strip's own mark (`tabSeenAI`), which the
+    /// tab on show writes (`TabSeenRules`). Only tasks in tab mode are
+    /// tracked — the strip is the one reader.
     @Published private(set) var paneLive: [String: LiveState] = [:]
 
     /// Recomputed with the sidebar's derived values (status snapshot, rescan,
-    /// ack) and when a task enters tab mode.
+    /// ack), when a task enters tab mode, and whenever the tab on show may
+    /// have changed: a tab click / ⇧⌘[ ] / ⌘1–9, closing the tab on show, a
+    /// new selection, the app or a window becoming key. Each pass first marks
+    /// the tab on show as seen, so output landing in it never lights it.
     func refreshPaneLive(now: Date = Date()) {
-        var next: [String: LiveState] = [:]
         let reports = Paths.paneSessionsDir
-        for session in sessions.values where session.isTabMode && !session.deleted {
+        let onScreen = taskOnScreen()
+        var tabs: [TabSeenRules.Tab] = []
+        var shown: String?
+        for (slug, session) in sessions where session.isTabMode && !session.deleted {
+            if let tab = TabSeenRules.shownTab(onScreen: slug == onScreen, tabMode: true,
+                                               order: session.tabOrder,
+                                               active: session.machine.activeTab) {
+                shown = tab
+            }
             for spec in session.machine.panes where spec.location != "side" {
                 let reported = PaneSessionFiles.read(directory: reports, paneID: spec.id)?.sid
                 guard let sid = reported ?? spec.sessionID?.lowercased(),
                       let entry = statusEntry(sid: sid, now: now) else { continue }
-                let signal = SessionSignal(state: entry.state, ts: entry.ts,
-                                           acked: (ackedAI[sid] ?? .distantPast) >= entry.ts)
-                let state = GroupingRules.liveState([signal], now: now)
-                if state != .quiet { next[spec.id] = state }
+                tabs.append(TabSeenRules.Tab(pane: spec.id, sid: sid,
+                                             state: entry.state, ts: entry.ts))
             }
         }
-        if next != paneLive { paneLive = next }
+        let strip = TabSeenRules.refresh(tabs: tabs, shown: shown, acked: ackedAI,
+                                         seen: tabSeenAI, now: now)
+        if strip.seen != tabSeenAI { tabSeenAI = strip.seen }
+        if strip.live != paneLive { paneLive = strip.live }
     }
 
     /// Cached last-activity instant — a STABLE sort key for the sidebar.
@@ -1862,12 +1912,18 @@ final class AppModel: ObservableObject {
         // against the earlier stamp must survive that, or every 已讀 task in
         // the app flips back to 等你 in one go. Compared against the PREVIOUS
         // snapshot, so it must run before aiStatus is replaced.
+        let previousStatus = aiStatus.mapValues { (state: $0.state, ts: $0.ts) }
+        let nextStatus = snapshot.statusBySession.mapValues { (state: $0.state, ts: $0.ts) }
         let carried = AIStatusAcknowledgementRules.carryingForward(
-            ackedAI,
-            previous: aiStatus.mapValues { (state: $0.state, ts: $0.ts) },
-            next: snapshot.statusBySession.mapValues { (state: $0.state, ts: $0.ts) }
+            ackedAI, previous: previousStatus, next: nextStatus
         )
         if carried != ackedAI { ackedAI = carried }
+        // The strip's seen mark rides the same rule: a tab that showed a stop
+        // must not light 新輸出 just because its session then ended.
+        let carriedSeen = AIStatusAcknowledgementRules.carryingForward(
+            tabSeenAI, previous: previousStatus, next: nextStatus
+        )
+        if carriedSeen != tabSeenAI { tabSeenAI = carriedSeen }
         if aiStatus != snapshot.statusBySession {
             aiStatus = snapshot.statusBySession
         }
@@ -1893,6 +1949,10 @@ final class AppModel: ObservableObject {
             ackedAI, now: Date(), signalWindow: Self.signalWindow
         )
         if nextAcked != ackedAI { ackedAI = nextAcked }
+        let nextSeen = AIStatusAcknowledgementRules.prune(
+            tabSeenAI, now: Date(), signalWindow: Self.signalWindow
+        )
+        if nextSeen != tabSeenAI { tabSeenAI = nextSeen }
         refreshDerived(allowPriorityAlertTriggers: allowPriorityAlertTriggers)
     }
 
@@ -2518,6 +2578,7 @@ final class TaskSession: ObservableObject {
         if closingShownTab {
             machine.activeTab = neighbour
             if let neighbour {
+                app.refreshPaneLive() // the neighbour is on show now: seen
                 focus(.terminal, spec: neighbour)
                 requestTerminalFocus(neighbour)
             }
@@ -2646,10 +2707,13 @@ final class TaskSession: ObservableObject {
 
     /// A tab click, ⇧⌘[ / ⇧⌘] or ⌘N: show that pane and give its terminal
     /// the keyboard (also when it was already on show — a click on the tab
-    /// takes the keyboard back from the notes).
+    /// takes the keyboard back from the notes). The tab now on show has been
+    /// seen: its 新輸出 chip goes at once (`TabSeenRules`), the sidebar's
+    /// 等你 / 已讀 does not move.
     func selectTab(_ id: String) {
         guard isTabMode, tabOrder.contains(id) else { return }
         if machine.activeTab != id { machine.activeTab = id }
+        app.refreshPaneLive()
         focus(.terminal, spec: id)
         requestTerminalFocus(id)
     }

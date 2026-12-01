@@ -62,3 +62,95 @@ public enum TerminalTabRules {
         return order[number - 1]
     }
 }
+
+/// The tab strip's own "seen" mark (James, 2026-12-01: 「tab 點擊之後 tab 上的
+/// 新輸出標籤還在」).
+///
+/// A tab's chip used to read only the sidebar's lifecycle ack (`ackedAI`),
+/// and viewing a task deliberately never writes that — leaving 等你 is James's
+/// call — so a tab he had clicked kept saying 新輸出 until he marked the whole
+/// task 已讀. The strip keeps a mark of its own instead: per AI session, the
+/// stamp of the newest signal that was on show in a tab. Only the strip reads
+/// it. The sidebar (等你 / 已讀, the 長期運行 badge, the lane counts) never
+/// does, and nothing here can write the sidebar's ack.
+///
+/// On show = the selected tab of a task in tab mode, while that task is on
+/// screen in the key window of the active app (the main window's selection,
+/// or the task's popout). A tab on show clears at once and stays clear while
+/// output lands in it; a tab left behind lights 新輸出 again only for a stop
+/// newer than its mark. 要授權 is never marked: seeing a permission prompt
+/// does not answer it.
+public enum TabSeenRules {
+    /// One tab's AI signal for a refresh: the pane, the session it shows, and
+    /// that session's resolved signal (state and stamp, as grouping sees it).
+    public struct Tab: Equatable, Sendable {
+        public let pane: String
+        public let sid: String
+        public let state: String
+        public let ts: Date
+        public init(pane: String, sid: String, state: String, ts: Date) {
+            self.pane = pane
+            self.sid = sid
+            self.state = state
+            self.ts = ts
+        }
+    }
+
+    /// The tab on show of one task: its selected tab, while it is in tab mode
+    /// and on screen. nil = not on screen (another app or window in front) or
+    /// split mode, where no tab is on show.
+    public static func shownTab(onScreen: Bool, tabMode: Bool, order: [String],
+                                active: String?) -> String? {
+        guard onScreen, tabMode else { return nil }
+        return TerminalTabRules.selected(order: order, active: active)
+    }
+
+    /// Can the mark cover a signal in this state? Never a permission prompt
+    /// (seeing it does not answer it, so 要授權 stays until the session moves
+    /// on), and never a running turn, which has nothing to see yet.
+    public static func markable(_ state: String) -> Bool {
+        state != "permission" && state != "running"
+    }
+
+    /// The marks once a tab on show has shown `sid` in this state: the mark
+    /// moves up to the signal's stamp, never back.
+    public static func marking(_ seen: [String: Date], sid: String,
+                               state: String, ts: Date) -> [String: Date] {
+        guard markable(state), (seen[sid] ?? .distantPast) < ts else { return seen }
+        var next = seen
+        next[sid] = ts
+        return next
+    }
+
+    /// A tab's chip: the session's signal through GroupingRules.liveState,
+    /// counted as seen when the sidebar acked it (marking a task 已讀 still
+    /// clears all its tabs) or when the strip's mark covers it.
+    public static func liveState(state: String, ts: Date, acked: Bool,
+                                 seen: Date?, now: Date) -> LiveState {
+        let seenOnStrip = markable(state) && (seen ?? .distantPast) >= ts
+        return GroupingRules.liveState(
+            [SessionSignal(state: state, ts: ts, acked: acked || seenOnStrip)], now: now)
+    }
+
+    /// One refresh of the strip: the marks after the tab on show (if any) has
+    /// been seen, and every tab's chip (pane id → state; absent = quiet).
+    /// `acked` is the sidebar's ack — read, never returned. The tab on show
+    /// is marked first, so a second pane showing the same session reads the
+    /// new mark too.
+    public static func refresh(tabs: [Tab], shown: String?, acked: [String: Date],
+                               seen: [String: Date], now: Date)
+        -> (seen: [String: Date], live: [String: LiveState]) {
+        var marks = seen
+        for tab in tabs where tab.pane == shown {
+            marks = marking(marks, sid: tab.sid, state: tab.state, ts: tab.ts)
+        }
+        var live: [String: LiveState] = [:]
+        for tab in tabs {
+            let state = liveState(state: tab.state, ts: tab.ts,
+                                  acked: (acked[tab.sid] ?? .distantPast) >= tab.ts,
+                                  seen: marks[tab.sid], now: now)
+            if state != .quiet { live[tab.pane] = state }
+        }
+        return (marks, live)
+    }
+}

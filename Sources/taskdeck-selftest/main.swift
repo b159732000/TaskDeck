@@ -2029,6 +2029,107 @@ var tabsUnknown = tabsState
 tabsUnknown.viewMode = "grid"
 check("tab mode: an unknown view mode reads as split", !tabsUnknown.isTabMode && !TaskMachineState().isTabMode)
 
+// MARK: tab strip seen mark — a tab on show counts as seen; the sidebar ack never moves
+
+// Tabs A and B each run an AI session (sa, sb); C is a shell (no signal, no
+// tab entry). `seenStrip` replays AppModel.refreshPaneLive: one refresh =
+// TabSeenRules.refresh over every tab, with the marks carried between calls.
+let seenT0 = gNow.addingTimeInterval(-600)
+func seenAt(_ minutes: Double) -> Date { seenT0.addingTimeInterval(minutes * 60) }
+func seenTab(_ pane: String, _ sid: String, _ state: String, _ ts: Date) -> TabSeenRules.Tab {
+    TabSeenRules.Tab(pane: pane, sid: sid, state: state, ts: ts)
+}
+var seenMarks: [String: Date] = [:]
+let seenNoAck: [String: Date] = [:]
+func seenStrip(_ tabs: [TabSeenRules.Tab], shown: String?,
+               acked: [String: Date] = seenNoAck) -> [String: LiveState] {
+    let r = TabSeenRules.refresh(tabs: tabs, shown: shown, acked: acked, seen: seenMarks, now: gNow)
+    seenMarks = r.seen
+    return r.live
+}
+
+check("tab seen: only the selected tab of a task in tab mode, on screen, is on show",
+      TabSeenRules.shownTab(onScreen: true, tabMode: true, order: tabsABC, active: "B") == "B"
+      && TabSeenRules.shownTab(onScreen: true, tabMode: true, order: tabsABC, active: "gone") == "A"
+      && TabSeenRules.shownTab(onScreen: false, tabMode: true, order: tabsABC, active: "B") == nil
+      && TabSeenRules.shownTab(onScreen: true, tabMode: false, order: tabsABC, active: "B") == nil)
+// Both sessions stopped; nobody has looked yet. A is on show.
+let seenStops = [seenTab("A", "sa", "waiting", seenAt(0)), seenTab("B", "sb", "waiting", seenAt(0))]
+let seenFirst = seenStrip(seenStops, shown: "A")
+check("tab seen: the tab on show clears at once; the tab left behind still says 新輸出",
+      seenFirst["A"] == nil && seenFirst["B"] == .newOutput && seenMarks["sa"] == seenAt(0))
+// A tab click (or ⌘2 / ⇧⌘]) puts B on show: the same refresh clears it.
+let seenClicked = seenStrip(seenStops, shown: "B")
+check("tab seen: clicking a 新輸出 tab clears its chip in that refresh",
+      seenClicked["B"] == nil && seenMarks["sb"] == seenAt(0))
+check("tab seen: the tab just left stays clear — its stop was seen",
+      seenClicked["A"] == nil)
+// The sidebar reads its own ack (AppModel.ackedAI), which `refresh` takes by
+// value and never returns: built the way AppModel builds it, the task still
+// sits in 等你 and a 長期運行 row would still say 新輸出.
+let seenSidebar = seenStops.map {
+    SessionSignal(state: $0.state, ts: $0.ts, acked: (seenNoAck[$0.sid] ?? .distantPast) >= $0.ts)
+}
+check("tab seen: both stops seen on the strip, yet the sidebar still owes them (等你, 新輸出 badge)",
+      seenMarks["sa"] == seenAt(0) && seenMarks["sb"] == seenAt(0)
+      && grp(seenSidebar) == .needsYou && grp(group: "read", seenSidebar) == .needsYou
+      && GroupingRules.liveState(seenSidebar, now: gNow) == .newOutput)
+// B stays on show while its AI takes another turn and stops again.
+let seenRunning = seenStrip([seenTab("A", "sa", "waiting", seenAt(0)),
+                             seenTab("B", "sb", "running", seenAt(1))], shown: "B")
+check("tab seen: a turn running on show reads 在跑 and is not marked (nothing to see yet)",
+      seenRunning["B"] == .running && seenMarks["sb"] == seenAt(0))
+let seenStoppedOnShow = seenStrip([seenTab("A", "sa", "waiting", seenAt(0)),
+                                   seenTab("B", "sb", "waiting", seenAt(2))], shown: "B")
+check("tab seen: output that lands while the tab stays on show never lights it",
+      seenStoppedOnShow["B"] == nil && seenMarks["sb"] == seenAt(2))
+// A stops again while B is on show: A was left behind, the stop is newer.
+let seenRelit = seenStrip([seenTab("A", "sa", "waiting", seenAt(3)),
+                           seenTab("B", "sb", "waiting", seenAt(2))], shown: "B")
+check("tab seen: a tab left behind lights 新輸出 again for a newer stop",
+      seenRelit["A"] == .newOutput && seenRelit["B"] == nil && seenMarks["sa"] == seenAt(0))
+check("tab seen: …and clears again once it is on show",
+      seenStrip([seenTab("A", "sa", "waiting", seenAt(3))], shown: "A")["A"] == nil)
+// B blocks on a permission prompt while on show.
+let seenPrompt = [seenTab("B", "sb", "permission", seenAt(4))]
+check("tab seen: 要授權 stays on the tab on show — seeing a prompt does not answer it",
+      seenStrip(seenPrompt, shown: "B")["B"] == .permission
+      && seenStrip(seenPrompt, shown: "B")["B"] == .permission
+      && seenMarks["sb"] == seenAt(2))
+check("tab seen: a mark at the prompt's own stamp still does not hide it",
+      TabSeenRules.liveState(state: "permission", ts: seenAt(4), acked: false,
+                             seen: seenAt(4), now: gNow) == .permission)
+check("tab seen: once the session moves on and stops on show, the tab is clear",
+      seenStrip([seenTab("B", "sb", "running", seenAt(5))], shown: "B")["B"] == .running
+      && seenStrip([seenTab("B", "sb", "waiting", seenAt(6))], shown: "B")["B"] == nil)
+// JamesDesk not in front (another app, or another window key): nothing is on show.
+check("tab seen: with no tab on show even the selected tab lights for a new stop, and clears on return",
+      seenStrip([seenTab("B", "sb", "waiting", seenAt(7))], shown: nil)["B"] == .newOutput
+      && seenStrip([seenTab("B", "sb", "waiting", seenAt(7))], shown: "B")["B"] == nil)
+check("tab seen: marking 已讀 in the sidebar still clears every tab (acked counts as seen)",
+      seenStrip([seenTab("A", "sa", "waiting", seenAt(8))], shown: nil,
+                acked: ["sa": seenAt(8)])["A"] == nil)
+check("tab seen: a stop that left background work running reads 新輸出 until shown, then 在跑",
+      seenStrip([seenTab("A", "sa", bgState, seenAt(9))], shown: nil)["A"] == .newOutput
+      && seenStrip([seenTab("A", "sa", bgState, seenAt(9))], shown: "A")["A"] == .running)
+check("tab seen: the mark never moves back to an older stamp",
+      TabSeenRules.marking(["s": seenAt(5)], sid: "s", state: "waiting", ts: seenAt(1)) == ["s": seenAt(5)])
+check("tab seen: two panes showing one session both read the new mark",
+      TabSeenRules.refresh(tabs: [seenTab("X", "shared", "waiting", seenAt(10)),
+                                  seenTab("Y", "shared", "waiting", seenAt(10))],
+                           shown: "Y", acked: [:], seen: [:], now: gNow).live.isEmpty)
+let seenEnded = AIStatusAcknowledgementRules.carryingForward(
+    ["sb": seenAt(7)],
+    previous: ["sb": (state: "waiting", ts: seenAt(7))],
+    next: ["sb": (state: "ended", ts: seenAt(11))])
+check("tab seen: a seen stop whose session merely ends stays seen (carried like the sidebar ack)",
+      TabSeenRules.liveState(state: "ended", ts: seenAt(11), acked: false,
+                             seen: seenEnded["sb"], now: gNow) == .quiet)
+check("tab seen: marks are pruned with the sidebar's acks (same signal window)",
+      AIStatusAcknowledgementRules.prune(["old": gNow.addingTimeInterval(-ackWindow - 1),
+                                          "new": seenAt(0)],
+                                         now: gNow, signalWindow: ackWindow) == ["new": seenAt(0)])
+
 // MARK: a pane's own name and AI-account label — display only
 
 let labelAI = PaneSpec(id: "P1", title: "claude-eng", kind: "ai", team: "claude-eng",

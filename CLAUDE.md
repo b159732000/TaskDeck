@@ -197,7 +197,13 @@ instead of `.system(size:)` and literal colours in new UI.
   terminal view stays attached, stacked in one frame (no rebuild on a switch,
   one PTY size); a background one is `isHidden`, gives up first responder and
   sends no input (`TerminalStack`). Tab badges (在跑 / 新輸出 / 要授權) come
-  from `AppModel.paneLive`, computed only for tasks in tab mode.
+  from `AppModel.paneLive`, computed only for tasks in tab mode. The tab on
+  show (the selected tab of the task on screen in the key window of the
+  active app) counts as seen: it writes the strip's own per-session mark
+  (`tabSeenAI`, UserDefaults, pruned and carried like `ackedAI`; rules in
+  `TabSeenRules`), never `ackedAI` — the sidebar's 等你 / 已讀 does not move.
+  A tab left behind lights 新輸出 again only for a newer stop; 要授權 is never
+  marked.
   A pane also has its own name and AI-account label, set by hand (James
   2026-12-01; double-click a tab, its right-click menu, or the pane ⋯ menu
   in split mode): `PaneSpec.customTitle` (nil = `title`) and `teamLabel`
