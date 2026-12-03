@@ -12,8 +12,31 @@ if [[ ! -w "/Applications" ]]; then
   mkdir -p "$HOME/Applications"
   DEST="$HOME/Applications/JamesDesk.app"
 fi
-rm -rf "$DEST"
-ditto dist/JamesDesk.app "$DEST"
+# Never leave the installed app half-replaced (the old `rm -rf` + `ditto` could,
+# if macOS refused part of it): a full copy goes next to it first, two renames
+# swap it in, and the old bundle is deleted only once the new one is in
+# place. A refusal — macOS App Management guards installed apps — stops here,
+# before the running GUI is touched, with the old app as it was.
+PARENT="$(dirname "$DEST")"
+NEW="$PARENT/.JamesDesk.app.new.$$"
+OLD="$PARENT/.JamesDesk.app.old.$$"
+if ! ditto dist/JamesDesk.app "$NEW"; then
+  rm -rf "$NEW"
+  echo "ERROR: could not copy the build next to $DEST — nothing replaced" >&2
+  exit 1
+fi
+if [[ -e "$DEST" ]] && ! mv "$DEST" "$OLD"; then
+  rm -rf "$NEW"
+  echo "ERROR: could not move $DEST aside (App Management?) — nothing replaced" >&2
+  exit 1
+fi
+if ! mv "$NEW" "$DEST"; then
+  [[ -e "$OLD" ]] && mv "$OLD" "$DEST"
+  rm -rf "$NEW"
+  echo "ERROR: could not move the build into place — the previous app is back" >&2
+  exit 1
+fi
+rm -rf "$OLD" || echo "WARNING: the previous build is still at $OLD" >&2
 
 # The running GUI, found with ps — NOT pgrep/pkill: macOS pgrep/pkill leave
 # out their own ancestors unless given -a. A GUI that started taskdeckd is an

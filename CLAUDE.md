@@ -30,6 +30,14 @@ unix socket ↔ `taskdeckd` (owns every PTY). Public, source-available repo
   use `xcodebuild` (Command Line Tools setups have no Xcode).
 - Swift 5 language mode (tools-version 5.10), macOS 14+, SwiftTerm pinned
   to `1.x`.
+- `Scripts/bundle.sh` signs with the keychain identity `JamesDesk Local
+  Signing` when it exists (else ad-hoc): a fixed certificate keeps the
+  designated requirement `identifier "app.taskdeck.TaskDeck" and certificate
+  leaf = H"…"` across rebuilds, where ad-hoc made it a new cdhash each time —
+  so macOS privacy grants (App 管理) survive every deploy instead of being
+  asked for again. `Scripts/dev.sh` installs by copying the build next to
+  `/Applications/JamesDesk.app` and swapping it in with two renames; a
+  refusal stops before the GUI is touched, the old app intact.
 - Headless verification via `taskdeckctl` against the running daemon:
   `ping` / `new <task> --cwd /tmp --cmd 'echo hi'` / `tail <paneID> 2` /
   `remove <paneID>`. Clean up panes you created; every other pane in

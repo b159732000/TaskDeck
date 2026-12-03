@@ -30,7 +30,17 @@ cp "$BIN/TaskDeck" "$APP/Contents/MacOS/TaskDeck"
 cp "$BIN/taskdeckd" "$APP/Contents/MacOS/taskdeckd"
 cp "$BIN/taskdeckctl" "$APP/Contents/MacOS/taskdeckctl"
 
-codesign --force -s - "$APP/Contents/MacOS/taskdeckd" "$APP/Contents/MacOS/taskdeckctl" >/dev/null 2>&1
-codesign --force -s - "$APP" >/dev/null 2>&1
+# A fixed local identity, when the keychain has one, keeps the app's
+# designated requirement the same across rebuilds (identifier + certificate
+# leaf rather than a cdhash), so macOS privacy grants such as App Management
+# survive every deploy. Anywhere else: ad-hoc, as before. No hardened runtime.
+SIGN_ID="-"
+if security find-identity -p codesigning 2>/dev/null | grep -q 'JamesDesk Local Signing'; then
+  SIGN_ID="JamesDesk Local Signing"
+fi
+codesign --force -s "$SIGN_ID" "$APP/Contents/MacOS/taskdeckd" "$APP/Contents/MacOS/taskdeckctl" >/dev/null 2>&1 \
+  || { echo "codesign ($SIGN_ID) failed for the helpers" >&2; exit 1; }
+codesign --force -s "$SIGN_ID" "$APP" >/dev/null 2>&1 \
+  || { echo "codesign ($SIGN_ID) failed for $APP" >&2; exit 1; }
 
-echo "Built $APP ($CONFIG)"
+echo "Built $APP ($CONFIG, signed: $SIGN_ID)"
