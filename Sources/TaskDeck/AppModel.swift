@@ -56,6 +56,8 @@ final class AppModel: ObservableObject {
 
     let config: AppConfig
     let store: TaskStore
+    /// The vault's read-only copy of each task's pane notes (`PaneNoteExport`).
+    let paneNoteExporter: PaneNoteExporter
     let client = DaemonClient()
     let hasITerm2 = FileManager.default.fileExists(atPath: "/Applications/iTerm.app")
 
@@ -145,6 +147,7 @@ final class AppModel: ObservableObject {
     init() {
         config = AppConfig.load()
         store = TaskStore(dir: config.tasksDirURL)
+        paneNoteExporter = PaneNoteExporter(tasksDir: config.tasksDirURL)
         if let e = AppConfig.lastLoadError { daemonNote = e } // surfaced in DaemonStatusView
         let storedScale = UserDefaults.standard.double(forKey: "uiScale")
         uiScale = storedScale == 0 ? 1.0 : min(1.6, max(0.7, storedScale))
@@ -168,6 +171,9 @@ final class AppModel: ObservableObject {
             }
         }
         rescan()
+        // One full pass over the vault copies of the pane notes, off the main
+        // thread; later edits queue behind it.
+        paneNoteExporter.syncAll(tasks: tasks.map { (slug: $0.id, title: $0.title) })
         Task { @MainActor [weak self] in
             self?.clearPriorityAlertSystemNotification()
             self?.updatePriorityAlertDockBadge()
@@ -568,6 +574,11 @@ final class AppModel: ObservableObject {
         }
         rescan()
         if selection == slug { selection = newSlug }
+        // The vault copy of its pane notes follows the new name; none stays
+        // under the old one.
+        paneNoteExporter.renamed(from: slug, to: newSlug,
+                                 title: tasks.first { $0.id == newSlug }?.title ?? newSlug,
+                                 machine: sessions[newSlug]?.machine, session: sessions[newSlug])
     }
 
     /// Read-modify-write on a CLOSED task's note. Aborts when the note exists
@@ -808,6 +819,7 @@ final class AppModel: ObservableObject {
         // Tombstone before dropping our reference: a popout window may still
         // hold this TaskSession, and its timers must not resurrect the note.
         sessions[slug]?.markDeleted()
+        paneNoteExporter.removed(slug: slug, session: sessions[slug])
         sessions.removeValue(forKey: slug)
         try? FileManager.default.removeItem(
             at: Paths.machineStateDir.appendingPathComponent(slug + ".json"))
@@ -1990,6 +2002,7 @@ final class AppModel: ObservableObject {
 
     func flushEverything() {
         for s in sessions.values { s.flushAll() }
+        paneNoteExporter.drain() // quitting: let the vault copies land first
     }
 
     private func watchTasksDir() {
@@ -2346,11 +2359,13 @@ final class TaskSession: ObservableObject {
         guard !deleted else { return }
         app.store.saveMachineState(slug, machine)
         refreshPaneNoteLines()
+        app.paneNoteExporter.schedule(self)
     }
 
     func flushAll() {
         flushNote()
         flushMachine()
+        app.paneNoteExporter.flush(self)
     }
 
     // MARK: - Panes

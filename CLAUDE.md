@@ -253,6 +253,13 @@ instead of `.system(size:)` and literal colours in new UI.
   first in a narrow pane. The lines come from `TaskSession.paneNoteLines`,
   refreshed on the machine-state save (0.5 s after the last keystroke) and
   published only when one changed — nothing flattens a note while rendering.
+- Pane notes also go to the vault as a read-only copy (James 2026-12-03: a
+  git backup, readable in Obsidian elsewhere): one file per task with notes,
+  `<tasksDir>/分頁備註/<slug> · 分頁備註.md` (`PaneNoteExport`; the scan and
+  `tasks/*.md` readers never recurse, the suffix keeps `[[slug]]` on the
+  note) — rewritten 2 s after a machine-state save that changed it, once at
+  launch, on rename / delete; removed when no pane has a note. Only files
+  carrying its notice line are ever overwritten or removed; never git.
 - The main window's task survives a relaunch (UserDefaults `selectedTask`,
   plus `selectedTaskKey` = its permanent id for a rename in between;
   `LaunchSelectionRules`); it used to be the first active task every time,
