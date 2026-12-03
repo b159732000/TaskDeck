@@ -11,6 +11,13 @@ struct MarkdownNotesEditor: NSViewRepresentable {
     @Binding var text: String
     var fontSize: CGFloat
     var onFocus: () -> Void
+    /// Space around the text (a pane's note uses a tighter one).
+    var inset = NSSize(width: 8, height: 6)
+    /// A pending "take the keyboard" request (a pane's 編輯備註…): each serial
+    /// is applied once, with the caret put at the end of the text.
+    var focusSerial: UInt64? = nil
+    /// A hint drawn while the editor is empty (`MarkdownTextView.placeholder`).
+    var placeholder: String? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -18,11 +25,12 @@ struct MarkdownNotesEditor: NSViewRepresentable {
         let tv = MarkdownTextView()
         tv.delegate = context.coordinator
         tv.onFocus = onFocus
+        tv.placeholder = placeholderText
         tv.isRichText = false
         tv.allowsUndo = true
         tv.drawsBackground = false
         tv.backgroundColor = .clear
-        tv.textContainerInset = NSSize(width: 8, height: 6)
+        tv.textContainerInset = inset
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.isAutomaticSpellingCorrectionEnabled = false
@@ -44,12 +52,15 @@ struct MarkdownNotesEditor: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
+        context.coordinator.applyFocusRequest(focusSerial, to: tv)
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self // keep the binding fresh across rebuilds
         guard let tv = scroll.documentView as? MarkdownTextView else { return }
+        context.coordinator.applyFocusRequest(focusSerial, to: tv)
+        if tv.placeholder != placeholderText { tv.placeholder = placeholderText }
         // NEVER touch the document while an IME composition (marked text) is
         // in progress. Replacing the string mid-composition kills the 注音
         // being typed AND leaves the input method holding a stale marked
@@ -93,6 +104,7 @@ struct MarkdownNotesEditor: NSViewRepresentable {
             // replaced; undoing into a reloaded document would splice at the
             // wrong offsets. Start over.
             coordinator.undoManager.removeAllActions()
+            tv.refreshPlaceholder() // a replacement is no didChangeText
         }
         guard let ts = tv.textStorage else {
             tv.string = text
@@ -142,6 +154,22 @@ struct MarkdownNotesEditor: NSViewRepresentable {
     }
 
     private var textAttributes: [NSAttributedString.Key: Any] {
+        Self.textAttributes(fontSize: fontSize)
+    }
+
+    /// The hint in the editor's own font, dimmed (Theme.text4).
+    private var placeholderText: NSAttributedString? {
+        placeholder.map {
+            NSAttributedString(string: $0, attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
+                .foregroundColor: NSColor(Theme.text4),
+            ])
+        }
+    }
+
+    /// The editor's text style — also what a pane's note is measured with
+    /// (`PaneNoteLayout`), so the two must stay one definition.
+    static func textAttributes(fontSize: CGFloat) -> [NSAttributedString.Key: Any] {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 2.5
         return [
@@ -174,8 +202,24 @@ struct MarkdownNotesEditor: NSViewRepresentable {
         /// `_NSUndoStack popAndInvoke` (2026-09-29). Owning the manager here
         /// ties the entries' lifetime to the editor's.
         let undoManager = UndoManager()
+        private var appliedFocusSerial: UInt64?
         init(_ p: MarkdownNotesEditor) { parent = p }
         func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
+
+        /// Take the keyboard once per request, on the next turn of the run
+        /// loop (SwiftUI calls in mid-update, and becoming first responder
+        /// reports focus back into the model), caret at the end of the text.
+        func applyFocusRequest(_ serial: UInt64?, to tv: NSTextView) {
+            guard let serial, serial != appliedFocusSerial else { return }
+            appliedFocusSerial = serial
+            DispatchQueue.main.async { [weak tv] in
+                guard let tv, let window = tv.window, !tv.isHiddenOrHasHiddenAncestor else { return }
+                if window.firstResponder !== tv { window.makeFirstResponder(tv) }
+                let end = NSRange(location: (tv.string as NSString).length, length: 0)
+                tv.setSelectedRange(end)
+                tv.scrollRangeToVisible(end)
+            }
+        }
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
             // Mid-composition the storage contains uncommitted 注音 — keep it
@@ -193,6 +237,35 @@ final class MarkdownTextView: NSTextView {
     /// Runs once when the current click / drag-selection in this editor ends.
     var onPressEnded: (() -> Void)?
     private var trackingMouse = false
+
+    /// Drawn where the text starts while the view holds nothing. Marked text
+    /// (an IME composition) is something: the hint is gone from the first
+    /// 注音 symbol, never drawn under it — the composition reaches no binding
+    /// until it is committed, so a hint keyed to the model would be.
+    var placeholder: NSAttributedString? {
+        didSet { if oldValue != placeholder { needsDisplay = true } }
+    }
+    private var drewPlaceholder = false
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        drewPlaceholder = placeholder != nil && (textStorage?.length ?? 0) == 0
+        guard drewPlaceholder, let placeholder else { return }
+        let x = textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0)
+        placeholder.draw(at: NSPoint(x: x, y: textContainerInset.height))
+    }
+
+    /// The first character typed (or the last one deleted) must repaint the
+    /// whole hint, not just the glyphs' rect.
+    func refreshPlaceholder() {
+        guard placeholder != nil else { return }
+        if drewPlaceholder != ((textStorage?.length ?? 0) == 0) { needsDisplay = true }
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        refreshPlaceholder()
+    }
 
     /// A click or drag-selection is in progress here. NSTextView tracks the
     /// drag inside `mouseDown`; the hardware button state backs that up.

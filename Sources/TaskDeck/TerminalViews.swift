@@ -1172,7 +1172,8 @@ private struct TerminalTabsView: View {
                     if explicit { session.returnKeyboardAfterRename(id) }
                 },
                 onRenameCancel: { session.returnKeyboardAfterRename($0) },
-                onPickLabel: { session.setPaneLabel($0, team: $1) })
+                onPickLabel: { session.setPaneLabel($0, team: $1) },
+                onEditNote: { session.editPaneNote($0) })
             ZStack {
                 ForEach(order, id: \.self) { id in
                     let shown = id == selected
@@ -1196,7 +1197,8 @@ private struct TerminalTabsView: View {
                                selected: selected,
                                label: spec.flatMap(PaneLabelRules.label),
                                chip: spec.flatMap(PaneLabelRules.chip),
-                               labelChoices: spec.map(model.paneLabelChoices) ?? [])
+                               labelChoices: spec.map(model.paneLabelChoices) ?? [],
+                               notePreview: spec.flatMap { PaneNoteRules.preview($0.note) })
     }
 }
 
@@ -1402,6 +1404,15 @@ struct PaneContainerView: View {
                 PaneLabelChip(text: chip, team: PaneLabelRules.label(spec) ?? chip,
                               scale: model.uiScale)
             }
+            // The pane has a note of its own: the mark's tooltip is its start,
+            // a click opens it in the notes column (same as ⋯ → 編輯備註…).
+            if let spec, let note = PaneNoteRules.preview(spec.note) {
+                Button { session.editPaneNote(spec.id) } label: {
+                    PaneNoteMark(preview: note, scale: model.uiScale)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
             if let sid = spec?.sessionID, spec?.kind == "ai" {
                 Text(sid.prefix(8))
                     .font(Theme.Fonts.mono(9.5 * model.uiScale))
@@ -1481,9 +1492,10 @@ struct PaneContainerView: View {
             Menu {
                 if let spec {
                     // The tab's right-click items, here too so split mode
-                    // (and side panes) can name and label a pane.
+                    // (and side panes) can name, annotate and label a pane.
                     PaneNameMenuItems(choices: model.paneLabelChoices(spec),
                                       onRename: { renaming = true },
+                                      onEditNote: { session.editPaneNote(spec.id) },
                                       onPickLabel: { session.setPaneLabel(spec.id, team: $0) })
                     Divider()
                     // Side panes live outside the split tree — splitting one

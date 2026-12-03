@@ -2260,5 +2260,117 @@ check("launch selection: no active task and nothing remembered is none",
       LaunchSelectionRules.selection(storedSlug: nil, storedKey: nil,
                                      tasks: [(slug: "已完成的", key: nil, active: false)]) == nil)
 
+// MARK: a pane's own note — machine-local, one per pane, gone with the pane
+
+check("pane note: an edit stores the text exactly as typed",
+      PaneNoteRules.stored("  跑 yarn dev \n") == "  跑 yarn dev \n" && PaneNoteRules.stored(" ") == " ")
+check("pane note: an empty edit stores nothing (the key goes away)",
+      PaneNoteRules.stored("") == nil)
+func noted(_ spec: PaneSpec, _ note: String?) -> PaneSpec {
+    var s = spec
+    s.note = note
+    return s
+}
+check("pane note: a mark only for a note with something in it",
+      PaneNoteRules.hasNote(noted(labelShell, "x")) && !PaneNoteRules.hasNote(labelShell)
+      && !PaneNoteRules.hasNote(noted(labelShell, "")) && !PaneNoteRules.hasNote(noted(labelShell, " \n\t \n")))
+check("pane note: the preview is the first lines, blank lines and trailing spaces dropped",
+      PaneNoteRules.preview("\n  修 viewer 陰影   \n\n第二步：跑 e2e\n") == "  修 viewer 陰影\n第二步：跑 e2e")
+check("pane note: no preview for a missing or blank note",
+      PaneNoteRules.preview(nil) == nil && PaneNoteRules.preview(" \n \n") == nil)
+check("pane note: a preview past three lines ends in …",
+      PaneNoteRules.preview("1\n2\n3\n4") == "1\n2\n3…" && PaneNoteRules.preview("1\n2\n3") == "1\n2\n3")
+let noteLong = String(repeating: "字", count: 200)
+check("pane note: a long preview is cut at 120 characters (CJK counts one each) and ends in …",
+      PaneNoteRules.preview(noteLong) == String(repeating: "字", count: 120) + "…"
+      && PaneNoteRules.preview(String(repeating: "字", count: 120)) == String(repeating: "字", count: 120))
+
+let noteTabs = ["A", "B", "C"], noteSide = ["S"]
+func noteTarget(tabMode: Bool, active: String? = nil, focused: String?,
+                tabs: [String] = noteTabs, side: [String] = noteSide) -> String? {
+    PaneNoteRules.target(tabMode: tabMode, tabs: tabs, activeTab: active, focused: focused, sidePanes: side)
+}
+check("pane note column: in tab mode, the tab on show",
+      noteTarget(tabMode: true, active: "B", focused: "B") == "B"
+      && noteTarget(tabMode: true, active: "C", focused: nil) == "C")
+check("pane note column: in tab mode, a grid pane focused earlier never beats the tab on show",
+      noteTarget(tabMode: true, active: "B", focused: "A") == "B")
+check("pane note column: in tab mode, a stale tab on show falls back to the first tab",
+      noteTarget(tabMode: true, active: "gone", focused: nil) == "A")
+check("pane note column: a side pane last focused, in either mode",
+      noteTarget(tabMode: true, active: "B", focused: "S") == "S"
+      && noteTarget(tabMode: false, focused: "S") == "S")
+check("pane note column: in split mode, the pane last focused",
+      noteTarget(tabMode: false, focused: "C") == "C")
+check("pane note column: in split mode with no focus yet (or a closed pane), the first grid pane",
+      noteTarget(tabMode: false, focused: nil) == "A" && noteTarget(tabMode: false, focused: "gone") == "A")
+check("pane note column: only side panes → the first of them; no panes → none",
+      noteTarget(tabMode: false, focused: nil, tabs: []) == "S"
+      && noteTarget(tabMode: true, focused: nil, tabs: []) == "S"
+      && noteTarget(tabMode: false, focused: nil, tabs: [], side: []) == nil)
+
+// On disk: synthesized Codable, an optional field next to the name and label.
+let noteLegacy = try? JSONDecoder().decode(TaskMachineState.self, from: Data(tabsLegacyState.utf8))
+check("pane note: a spec from before decodes with no note",
+      noteLegacy?.panes.count == 2 && noteLegacy?.panes.allSatisfy { $0.note == nil } == true)
+let noteLegacyRewritten = noteLegacy.flatMap { try? tabsEncoder.encode($0) }
+    .flatMap { String(data: $0, encoding: .utf8) }
+check("pane note: panes without a note are written byte for byte as before",
+      noteLegacyRewritten == tabsLegacyState)
+let noteText = "跑 yarn dev（port 3001）\n別關 — \"staging\" 用 C:\\tmp 🚀"
+var noteState = noteLegacy ?? TaskMachineState()
+if noteState.panes.count == 2 { noteState.panes[1].note = PaneNoteRules.stored(noteText) }
+let noteSaved = (try? tabsEncoder.encode(noteState)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+let noteLines = noteSaved.components(separatedBy: "\n")
+let noteAdded = noteLines.filter { $0.hasPrefix("      \"note\" : ") }
+check("pane note: writing one adds exactly its one line to that pane, nothing else moves",
+      noteAdded.count == 1
+      && noteLines.filter { !noteAdded.contains($0) }.joined(separator: "\n") == tabsLegacyState)
+let noteReloaded = try? JSONDecoder().decode(TaskMachineState.self, from: Data(noteSaved.utf8))
+check("pane note: survives a save and reload as typed (lines, quotes, backslash, CJK, emoji)",
+      noteReloaded == noteState && noteReloaded?.panes[1].note == noteText
+      && noteReloaded?.panes[0].note == nil)
+var noteCleared = noteState
+if noteCleared.panes.count == 2 { noteCleared.panes[1].note = PaneNoteRules.stored("") }
+check("pane note: clearing it writes the file byte for byte as before",
+      (try? tabsEncoder.encode(noteCleared)).flatMap { String(data: $0, encoding: .utf8) }
+          == tabsLegacyState)
+
+// Renaming, relabelling or switching the account (what TaskSession.renamePane
+// / setPaneLabel / rebindPane change) touches other fields only.
+var noteKept = noted(labelAI, "先 review PR，再修 CI")
+noteKept.customTitle = PaneLabelRules.customTitle(typed: "前端 review", defaultTitle: noteKept.title)
+noteKept.teamLabel = PaneLabelRules.storedLabel(picking: "claude-ext2", for: noteKept)
+noteKept.team = "claude-ext3"
+noteKept.extraArgs = nil
+noteKept.sessionID = "6a7c0f5e-2a43-4f3f-9a1e-2b5c3d4e5f60"
+check("pane note: renaming the pane, relabelling it or switching its account keeps the note",
+      noteKept.note == "先 review PR，再修 CI" && noteKept.customTitle == "前端 review"
+      && noteKept.teamLabel == "claude-ext2" && noteKept.team == "claude-ext3")
+let noteKeptReloaded = (try? tabsEncoder.encode(noteKept))
+    .flatMap { try? JSONDecoder().decode(PaneSpec.self, from: $0) }
+check("pane note: …and the renamed pane's note survives a reload",
+      noteKeptReloaded == noteKept && noteKeptReloaded?.note == "先 review PR，再修 CI")
+check("pane note: a note never touches the name, label, team, start command or resume",
+      PaneLabelRules.displayTitle(noted(labelAI, "x")) == PaneLabelRules.displayTitle(labelAI)
+      && PaneLabelRules.label(noted(labelAI, "x")) == PaneLabelRules.label(labelAI)
+      && noted(labelAI, "x").startCommand == labelAI.startCommand)
+
+// Closing a pane (TaskSession.closePane) removes its spec and its layout leaf;
+// the note has nowhere else to live.
+var noteClosed = noteState
+if noteClosed.panes.count == 2 { noteClosed.panes[0].note = "留著" }
+noteClosed.panes.removeAll { $0.id == "4CFEBAF3" }
+noteClosed.layout = noteClosed.layout.flatMap { LayoutOps.remove($0, target: "4CFEBAF3") }
+let noteClosedSaved = (try? tabsEncoder.encode(noteClosed)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+check("pane note: closing the pane drops its note with it; the other pane keeps its own",
+      !noteClosedSaved.contains("yarn dev") && noteClosedSaved.contains("\"note\" : \"留著\"")
+      && (try? JSONDecoder().decode(TaskMachineState.self, from: Data(noteClosedSaved.utf8)))?
+          .panes.map(\.id) == ["D197384B"])
+let noteSidePane = PaneSpec(id: "S1", title: "shell", kind: "shell", location: "side", note: "tail -f log")
+check("pane note: a side pane keeps a note too",
+      (try? tabsEncoder.encode(noteSidePane)).flatMap { try? JSONDecoder().decode(PaneSpec.self, from: $0) }?
+          .note == "tail -f log")
+
 print(failures == 0 ? "\nALL PASS" : "\n\(failures) FAILURE(S)")
 exit(failures == 0 ? 0 : 1)

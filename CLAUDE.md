@@ -214,6 +214,27 @@ instead of `.system(size:)` and literal colours in new UI.
   spawn `title`, and `team` / `startCommand` / resume / `primaryTeam` / the
   AI Session 紀錄 / the account menus never read either field. Both are
   absent until set, so an untouched pane's JSON is unchanged.
+- A pane's own note (James 2026-12-03: every tab gets its own note):
+  `PaneSpec.note`, free text kept beside `customTitle` / `teamLabel` —
+  machine-local, never in the task's markdown note (its format is untouched),
+  never on the wire. Stored as typed, "" = absent (`PaneNoteRules`). It lives
+  and dies with the spec: rename / relabel / rebind keep it, closing the pane
+  drops it. The notes column shows one pane's note in a section above the
+  task note (`PaneNoteSection`): the tab on show in tab mode (分頁備註), else
+  the pane last focused (終端備註; the first grid pane when none), a side pane
+  whenever it was the one last focused (`PaneNoteRules.target`). It folds
+  (`paneNoteExpanded`, global) and grows with the text up to 220 pt / 30 % of
+  the column, then scrolls; that height is part of the column budget,
+  measured with the editor's own text attributes (`PaneNoteLayout`). A tab or
+  pane header whose note has content carries a `note.text` mark whose tooltip
+  is the start of the note (`PaneNoteRules.preview`); the header's mark, a
+  tab's right-click and the pane ⋯ menu's 編輯備註… bring the note up unfolded
+  with the keyboard in it (`TaskSession.editPaneNote`; a background tab is
+  shown first, its terminal does not take the keyboard). Typing writes the
+  spec per keystroke like the task note; the machine state saves 0.5 s
+  later. The empty-note hint is drawn by the text view
+  (`MarkdownTextView.placeholder`): marked text (注音 being composed) never
+  reaches the binding, so a SwiftUI overlay would sit under it.
 - The main window's task survives a relaunch (UserDefaults `selectedTask`,
   plus `selectedTaskKey` = its permanent id for a rename in between;
   `LaunchSelectionRules`); it used to be the first active task every time,

@@ -2637,6 +2637,54 @@ final class TaskSession: ObservableObject {
         requestTerminalFocus(target)
     }
 
+    // MARK: - A pane's own note (machine-local, PaneNoteRules)
+
+    /// The pane whose note the notes column shows: the tab on show in tab
+    /// mode, the pane last focused in split mode (the first grid pane when
+    /// none), a side pane whenever it was the one last focused.
+    var notePaneID: String? {
+        PaneNoteRules.target(tabMode: isTabMode, tabs: tabOrder, activeTab: machine.activeTab,
+                             focused: focusedSpecID, sidePanes: sidePaneIDs)
+    }
+
+    /// The note as typed ("" = none, the key goes away). Saved with the rest of
+    /// the machine state, 0.5 s after the last keystroke; never written into
+    /// the task's markdown note.
+    func setPaneNote(_ specID: String, _ text: String) {
+        guard let i = machine.panes.firstIndex(where: { $0.id == specID }) else { return }
+        let next = PaneNoteRules.stored(text)
+        guard next != machine.panes[i].note else { return }
+        machine.panes[i].note = next
+    }
+
+    /// 編輯備註… (a tab's right-click, the pane ⋯ menu, a header's note mark):
+    /// show that pane's note in the notes column, unfolded, with the keyboard
+    /// in it. A background tab is brought on show first — the column follows
+    /// the tab on show — without handing its terminal the keyboard.
+    func editPaneNote(_ specID: String) {
+        guard spec(specID) != nil else { return }
+        if isTabMode, tabOrder.contains(specID), selectedTab != specID {
+            machine.activeTab = specID
+            app.refreshPaneLive() // on show now: seen, as a tab click would
+        }
+        focus(.notes, spec: specID)
+        paneNoteFocusSerial &+= 1
+        paneNoteFocusRequest = PaneNoteFocusRequest(
+            specID: specID, serial: paneNoteFocusSerial, expires: Date().addingTimeInterval(5))
+    }
+
+    /// A pending 編輯備註… — the note editor takes the keyboard once per
+    /// request. It expires like a terminal's, and a terminal request (a tab
+    /// switch) cancels it, so a note editor rebuilt later never takes the
+    /// keyboard back from a terminal.
+    struct PaneNoteFocusRequest: Equatable {
+        let specID: String
+        let serial: UInt64
+        let expires: Date
+    }
+    @Published private(set) var paneNoteFocusRequest: PaneNoteFocusRequest?
+    private var paneNoteFocusSerial: UInt64 = 0
+
     private func autoStartPanes() {
         // Gate on full reconciliation (hello + list applied): auto-starting
         // against an empty paneRuntime duplicated panes that were actually
@@ -2752,6 +2800,7 @@ final class TaskSession: ObservableObject {
     private var terminalFocusSerial: UInt64 = 0
 
     func requestTerminalFocus(_ specID: String) {
+        if paneNoteFocusRequest != nil { paneNoteFocusRequest = nil }
         terminalFocusSerial &+= 1
         terminalFocusRequest = TerminalFocusRequest(
             specID: specID, serial: terminalFocusSerial, expires: Date().addingTimeInterval(5))

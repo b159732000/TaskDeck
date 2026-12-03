@@ -1472,13 +1472,17 @@ struct NotesColumn: View {
     @AppStorage("sidePanesHeight") private var sidePanesHeight: Double = 232
     @AppStorage("quotaContentHeight") private var quotaContentHeight: Double = 0
     @AppStorage("quotaExpanded") private var quotaExpanded = true
+    /// The pane-note section above the task note, folded or not (global, like
+    /// the quota block).
+    @AppStorage("paneNoteExpanded") private var paneNoteExpanded = true
 
-    /// The column is a fixed budget: header, editor (never below `editorMin`),
-    /// the small-terminals block, the quota block, and a handle above each of
-    /// the last two. The remembered heights are wishes; the block above gives
-    /// way first, so growing the quota shrinks the terminals (which scroll
-    /// their own scrollback) instead of covering them, and nothing is ever
-    /// clipped off the bottom of the card.
+    /// The column is a fixed budget: header, the pane-note section (its own
+    /// height: it grows with the note up to a cap), editor (never below
+    /// `editorMin`), the small-terminals block, the quota block, and a handle
+    /// above each of the last two. The remembered heights are wishes; the
+    /// block above gives way first, so growing the quota shrinks the terminals
+    /// (which scroll their own scrollback) instead of covering them, and
+    /// nothing is ever clipped off the bottom of the card.
     private struct Budget {
         static let header = 30.0, editorMin = 80.0, handle = 10.0, quotaHeader = 28.0
         static let paneMin = 60.0
@@ -1488,8 +1492,8 @@ struct NotesColumn: View {
         let quotaMax: Double
     }
 
-    private func budget(total: Double, sideCount: Int, natural: Double) -> Budget {
-        var free = total - Budget.header - Budget.editorMin
+    private func budget(total: Double, sideCount: Int, natural: Double, paneNote: Double) -> Budget {
+        var free = total - Budget.header - paneNote - Budget.editorMin
         let hasQuota = model.config.quotaCommand != nil
         var quotaMax = 0.0, quota = 0.0
         if hasQuota {
@@ -1514,7 +1518,17 @@ struct NotesColumn: View {
         let sideIDs = session.sidePaneIDs
         let natural = QuotaGrid.naturalHeight(rows: max(3, model.quotaAccounts.count),
                                               scale: model.uiScale, compact: false)
-        let b = budget(total: Double(geo.size.height), sideCount: sideIDs.count, natural: natural)
+        // The pane whose note shows above the task note (none without panes).
+        let notePane = session.notePaneID.flatMap(session.spec)
+        let noteFont = PaneNoteLayout.fontSize * model.uiScale
+        let noteEditorHeight = notePane.map {
+            PaneNoteLayout.editorHeight(text: $0.note ?? "", width: geo.size.width,
+                                        fontSize: noteFont, columnHeight: geo.size.height)
+        } ?? 0
+        let noteSectionHeight = notePane == nil ? 0
+            : PaneNoteLayout.sectionHeight(editor: noteEditorHeight, expanded: paneNoteExpanded)
+        let b = budget(total: Double(geo.size.height), sideCount: sideIDs.count, natural: natural,
+                       paneNote: Double(noteSectionHeight))
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("筆記")
@@ -1539,6 +1553,25 @@ struct NotesColumn: View {
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.border).frame(height: 1) }
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { session.focus(.notes) })
+
+            // The note of one pane — the tab on show, or in split mode the
+            // pane last focused — kept in its spec, not in this markdown note.
+            if let notePane {
+                PaneNoteSection(
+                    paneID: notePane.id,
+                    isTab: session.isTabMode && session.tabOrder.contains(notePane.id),
+                    paneName: PaneLabelRules.displayTitle(notePane),
+                    text: notePane.note ?? "",
+                    onEdit: { session.setPaneNote(notePane.id, $0) },
+                    expanded: $paneNoteExpanded,
+                    editorHeight: noteEditorHeight,
+                    fontSize: noteFont,
+                    focusSerial: session.paneNoteFocusRequest.flatMap {
+                        $0.specID == notePane.id && $0.expires > Date() ? $0.serial : nil
+                    },
+                    onFocus: { session.focus(.notes) })
+                    .frame(height: noteSectionHeight)
+            }
 
             // NSTextView-backed: gives us ⌘B / ⌘I / ⌘⇧X markdown wrapping and a
             // reliable "became focus zone" signal (becomeFirstResponder).

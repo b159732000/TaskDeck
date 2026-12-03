@@ -76,11 +76,18 @@ public struct PaneSpec: Codable, Identifiable, Equatable, Sendable {
     /// read by `team` / `startCommand`, the task's `primaryTeam`, the AI
     /// Session 紀錄 or the account menus.
     public var teamLabel: String?
+    /// The pane's own note, free text (`PaneNoteRules`): what this terminal
+    /// is for, kept beside its name and label. Machine-local — never written
+    /// into the task's markdown note — and absent until written; nil = none.
+    /// It lives and dies with the spec: a rename or a relabel keeps it,
+    /// closing the pane drops it.
+    public var note: String?
 
     public init(id: String = UUID().uuidString, title: String, kind: String,
                 team: String? = nil, sessionID: String? = nil, command: String? = nil,
                 cwd: String? = nil, autoStart: Bool = false, extraArgs: String? = nil,
-                location: String? = nil, customTitle: String? = nil, teamLabel: String? = nil) {
+                location: String? = nil, customTitle: String? = nil, teamLabel: String? = nil,
+                note: String? = nil) {
         self.id = id
         self.title = title
         self.kind = kind
@@ -93,6 +100,7 @@ public struct PaneSpec: Codable, Identifiable, Equatable, Sendable {
         self.location = location
         self.customTitle = customTitle
         self.teamLabel = teamLabel
+        self.note = note
     }
 
     /// The command typed into a fresh interactive zsh for this pane.

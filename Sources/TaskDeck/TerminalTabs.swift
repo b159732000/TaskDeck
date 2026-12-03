@@ -4,7 +4,8 @@ import TaskDeckCore
 
 // Tab mode (分頁) — the presentation pieces and the AppKit side of "hidden",
 // plus a pane's own name and AI-account label (chip, inline rename field, the
-// 重新命名… / AI 帳號 menu items), which the pane header shares in split mode.
+// 重新命名… / 編輯備註… / AI 帳號 menu items), which the pane header shares in
+// split mode. The pane's note itself is PaneNoteViews.swift.
 // The rules (order, the tab on show, close / step / ⌘N; names and labels) are
 // TaskDeckCore.TerminalTabRules and PaneLabelRules; TerminalGridView stacks
 // the panes and TaskSession owns the state. Nothing in this file reads the
@@ -35,12 +36,15 @@ struct TerminalTabItem: Identifiable, Equatable {
     var chip: String? = nil
     /// The right-click 「AI 帳號」 submenu.
     var labelChoices: [PaneLabelChoice] = []
+    /// The start of the pane's own note (`PaneNoteRules.preview`); nil = no
+    /// note, no mark.
+    var notePreview: String? = nil
 }
 
 /// The strip above the stacked terminals in tab mode. Tabs never close from
 /// here (no ✕): closing stays in the pane's ⋯ menu, one deliberate step away.
 /// A double-click on a tab (or right-click → 重新命名…) renames it in place;
-/// right-click → AI 帳號 marks the account it uses.
+/// right-click → AI 帳號 marks the account it uses, → 編輯備註… opens its note.
 struct TerminalTabStrip: View {
     let items: [TerminalTabItem]
     var scale: CGFloat = 1
@@ -52,6 +56,9 @@ struct TerminalTabStrip: View {
     var onRenameCancel: (String) -> Void = { _ in }
     /// A pick in the AI 帳號 menu: (spec id, team id; "" = 不標明).
     var onPickLabel: (String, String) -> Void = { _, _ in }
+    /// 編輯備註…: show the tab, its note unfolded in the notes column, with the
+    /// keyboard there.
+    var onEditNote: (String) -> Void = { _ in }
 
     /// The tab whose name is being edited.
     @State private var renaming: String?
@@ -75,7 +82,8 @@ struct TerminalTabStrip: View {
                                 if renaming == item.id { renaming = nil }
                                 onRenameCancel(item.id)
                             },
-                            onPickLabel: { onPickLabel(item.id, $0) })
+                            onPickLabel: { onPickLabel(item.id, $0) },
+                            onEditNote: { onEditNote(item.id) })
                             .id(item.id)
                     }
                 }
@@ -104,6 +112,7 @@ private struct TerminalTabButton: View {
     let onRename: (String, Bool) -> Void
     let onRenameCancel: () -> Void
     let onPickLabel: (String) -> Void
+    let onEditNote: () -> Void
     @State private var hovering = false
 
     private var badge: TerminalTabBadge? { TerminalTabBadge(item.live) }
@@ -126,7 +135,8 @@ private struct TerminalTabButton: View {
         .help(help)
         .contextMenu {
             PaneNameMenuItems(choices: item.labelChoices,
-                              onRename: onBeginRename, onPickLabel: onPickLabel)
+                              onRename: onBeginRename, onEditNote: onEditNote,
+                              onPickLabel: onPickLabel)
         }
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(item.selected ? .isSelected : [])
@@ -164,6 +174,9 @@ private struct TerminalTabButton: View {
                     .lineLimit(1)
                     .frame(maxWidth: 200 * scale, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
+                if let note = item.notePreview {
+                    PaneNoteMark(preview: note, scale: scale, selected: item.selected)
+                }
             }
             if let chip = item.chip {
                 PaneLabelChip(text: chip, team: item.label ?? chip, scale: scale)
@@ -206,14 +219,16 @@ private struct TerminalTabButton: View {
             ? "第 \(item.number) 個分頁（⌘\(item.number)）"
             : "第 \(item.number) 個分頁"
         var lines = ["\(item.title) — \(position)"]
+        if let note = item.notePreview { lines.append("備註：\(note)") }
         if let label = item.label { lines.append("標明的 AI 帳號：\(label)") }
         if let badge { lines.append(badge.help) }
-        lines.append("雙擊改名；右鍵可改名、標明 AI 帳號")
+        lines.append("雙擊改名；右鍵可改名、編輯備註、標明 AI 帳號")
         return lines.joined(separator: "\n")
     }
 
     private var accessibilityText: String {
         var parts = ["\(item.title)，第 \(item.number) 個分頁"]
+        if item.notePreview != nil { parts.append("有備註") }
         if let label = item.label { parts.append("AI 帳號 \(label)") }
         if let badge { parts.append(badge.text) }
         return parts.joined(separator: "，")
@@ -235,15 +250,19 @@ struct PaneLabelChoice: Identifiable, Equatable {
     let running: Bool
 }
 
-/// 重新命名… and the 「AI 帳號」 submenu, shared by a tab's right-click menu
-/// and the pane's ⋯ menu (which is how split mode reaches them).
+/// 重新命名…, 編輯備註… and the 「AI 帳號」 submenu, shared by a tab's
+/// right-click menu and the pane's ⋯ menu (which is how split mode and side
+/// panes reach them).
 struct PaneNameMenuItems: View {
     let choices: [PaneLabelChoice]
     let onRename: () -> Void
+    /// The pane's own note, in the notes column (`TaskSession.editPaneNote`).
+    let onEditNote: () -> Void
     let onPickLabel: (String) -> Void
 
     var body: some View {
         Button("重新命名…", action: onRename)
+        Button("編輯備註…", action: onEditNote)
         Menu("AI 帳號") {
             ForEach(choices.filter { !$0.id.isEmpty }) { choice in
                 Button { onPickLabel(choice.id) } label: {
