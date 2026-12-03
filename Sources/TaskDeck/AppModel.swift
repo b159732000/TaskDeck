@@ -56,8 +56,11 @@ final class AppModel: ObservableObject {
 
     let config: AppConfig
     let store: TaskStore
-    /// The vault's read-only copy of each task's pane notes (`PaneNoteExport`).
-    let paneNoteExporter: PaneNoteExporter
+    /// This Mac, as the task notes' 分頁紀錄 names it (`PaneLog`): its own
+    /// blocks there are found by `id`.
+    let paneLogMachine: PaneLog.Machine
+    /// The launch pass over every task's 分頁紀錄 reads off the main thread.
+    private let paneLogQueue = DispatchQueue(label: "app.taskdeck.pane-log", qos: .utility)
     let client = DaemonClient()
     let hasITerm2 = FileManager.default.fileExists(atPath: "/Applications/iTerm.app")
 
@@ -147,7 +150,7 @@ final class AppModel: ObservableObject {
     init() {
         config = AppConfig.load()
         store = TaskStore(dir: config.tasksDirURL)
-        paneNoteExporter = PaneNoteExporter(tasksDir: config.tasksDirURL)
+        paneLogMachine = MachineIdentity.current()
         if let e = AppConfig.lastLoadError { daemonNote = e } // surfaced in DaemonStatusView
         let storedScale = UserDefaults.standard.double(forKey: "uiScale")
         uiScale = storedScale == 0 ? 1.0 : min(1.6, max(0.7, storedScale))
@@ -171,9 +174,9 @@ final class AppModel: ObservableObject {
             }
         }
         rescan()
-        // One full pass over the vault copies of the pane notes, off the main
-        // thread; later edits queue behind it.
-        paneNoteExporter.syncAll(tasks: tasks.map { (slug: $0.id, title: $0.title) })
+        // Every task's 分頁紀錄 brought in step once (reads off the main thread),
+        // then the retired 分頁備註/ copies it replaces cleared away.
+        refreshPaneLogsAtLaunch()
         Task { @MainActor [weak self] in
             self?.clearPriorityAlertSystemNotification()
             self?.updatePriorityAlertDockBadge()
@@ -225,6 +228,9 @@ final class AppModel: ObservableObject {
             Task { @MainActor in
                 self?.scheduleAIStatusReload(includeTaskSources: true)
                 self?.reloadOpenNotes()
+                // A tab's conversation can change without its spec changing
+                // (`/clear`, claude started by hand): 進行中 follows.
+                self?.refreshOpenPaneLogs()
             }
         }
 
@@ -585,11 +591,7 @@ final class AppModel: ObservableObject {
         }
         rescan()
         if selection == slug { selection = newSlug }
-        // The vault copy of its pane notes follows the new name; none stays
-        // under the old one.
-        paneNoteExporter.renamed(from: slug, to: newSlug,
-                                 title: tasks.first { $0.id == newSlug }?.title ?? newSlug,
-                                 machine: sessions[newSlug]?.machine, session: sessions[newSlug])
+        // The 分頁紀錄 lives in the note, so it moved with it.
     }
 
     /// Read-modify-write on a CLOSED task's note. Aborts when the note exists
@@ -806,6 +808,9 @@ final class AppModel: ObservableObject {
     /// a synced vault). `done` stays the archive path; this is for tasks not
     /// worth keeping at all.
     func deleteTask(_ slug: String) {
+        // The note goes to the Trash whole — its 分頁紀錄 brought up to date
+        // first. Its tabs are not recorded as closed: there is no note left
+        // to record them in.
         sessions[slug]?.flushAll()
         // Transaction order: trash the note FIRST. If trashing fails we abort
         // with everything intact — the old order killed the panes and deleted
@@ -830,7 +835,6 @@ final class AppModel: ObservableObject {
         // Tombstone before dropping our reference: a popout window may still
         // hold this TaskSession, and its timers must not resurrect the note.
         sessions[slug]?.markDeleted()
-        paneNoteExporter.removed(slug: slug, session: sessions[slug])
         sessions.removeValue(forKey: slug)
         try? FileManager.default.removeItem(
             at: Paths.machineStateDir.appendingPathComponent(slug + ".json"))
@@ -2074,7 +2078,89 @@ final class AppModel: ObservableObject {
 
     func flushEverything() {
         for s in sessions.values { s.flushAll() }
-        paneNoteExporter.drain() // quitting: let the vault copies land first
+    }
+
+    // MARK: - 分頁紀錄 (PaneLog)
+
+    /// Open tasks: their own sync, which skips unless a tab's entry changed.
+    func refreshOpenPaneLogs() {
+        for session in sessions.values { session.syncPaneLog() }
+    }
+
+    /// Once at launch, every task: the files are read off the main thread
+    /// (machine state, the tabs' session reports, the note) and only tasks
+    /// with a pane note or a section are worked out. A note that needs a change
+    /// is then read again and written on the main thread, where every other
+    /// write to it happens — through its TaskSession when one opened
+    /// meanwhile. Unreadable machine state leaves that note alone. Then the
+    /// retired 分頁備註/ copies go.
+    private func refreshPaneLogsAtLaunch() {
+        let slugs = tasks.map(\.id)
+        let dir = store.dir
+        let machine = paneLogMachine
+        let teams = config.teams
+        let reports = Paths.paneSessionsDir
+        paneLogQueue.async { [weak self] in
+            var changes: [(slug: String, entries: [PaneLog.Entry])] = []
+            for slug in slugs {
+                guard let state = PaneLog.machineState(slug: slug),
+                      let text = try? String(contentsOf: dir.appendingPathComponent(slug + ".md"),
+                                             encoding: .utf8),
+                      !text.isEmpty,
+                      state.panes.contains(where: PaneNoteRules.hasNote) || text.contains(PaneLog.heading)
+                else { continue }
+                let entries = PaneLog.entries(state) { spec in
+                    PaneLog.conversation(spec, report: PaneSessionFiles.read(directory: reports, paneID: spec.id),
+                                         teams: teams)
+                }
+                if PaneLog.apply(text, machine: machine, live: entries) != text { changes.append((slug, entries)) }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                for change in changes {
+                    if let session = self.sessions[change.slug] {
+                        session.syncPaneLog(force: true)
+                        continue
+                    }
+                    // No TaskSession: nothing else in the app writes this note
+                    // or changes its tabs; read it fresh (an AI session or
+                    // Obsidian may have written it since) and apply.
+                    let fresh = self.store.read(change.slug)
+                    guard !fresh.isEmpty else { continue }
+                    let next = PaneLog.apply(fresh, machine: machine, live: change.entries)
+                    if next != fresh { self.store.write(change.slug, next) }
+                }
+                self.retireLegacyPaneNoteCopies()
+            }
+        }
+    }
+
+    /// The read-only copies the section replaces (`PaneLog.LegacyCopy`): one
+    /// goes to the Trash only when JamesDesk wrote it and everything it says
+    /// is in its task note's section on disk; then the folder, if empty.
+    private func retireLegacyPaneNoteCopies() {
+        let fm = FileManager.default
+        let folder = PaneLog.LegacyCopy.folder(tasksDir: store.dir)
+        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
+        for name in names.sorted() {
+            guard let slug = PaneLog.LegacyCopy.slug(fileName: name) else { continue }
+            let url = folder.appendingPathComponent(name)
+            guard let copy = try? String(contentsOf: url, encoding: .utf8),
+                  PaneLog.LegacyCopy.isCopy(copy) else { continue }
+            guard PaneLog.LegacyCopy.covered(copy: copy, by: store.read(slug)) else {
+                NSLog("TaskDeck: kept \(PaneLog.LegacyCopy.folderName)/\(name) — not all of it is in the task note yet")
+                continue
+            }
+            do {
+                try fm.trashItem(at: url, resultingItemURL: nil)
+                NSLog("TaskDeck: \(PaneLog.LegacyCopy.folderName)/\(name) moved to the Trash — its notes are in the task note's 分頁紀錄")
+            } catch {
+                NSLog("TaskDeck: could not move \(PaneLog.LegacyCopy.folderName)/\(name) to the Trash: \(error)")
+            }
+        }
+        if (try? fm.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+            try? fm.removeItem(at: folder)
+        }
     }
 
     private func watchTasksDir() {
@@ -2314,9 +2400,27 @@ final class TaskSession: ObservableObject {
     /// suppress all note saves until a later reload succeeds.
     private var noteLoadFailed = false
 
+    // 分頁紀錄 (PaneLog): the section of the note that lists this Mac's tabs
+    // (進行中) and keeps a record of each one closed (已關閉).
+
+    /// Closed-tab records not yet on disk: kept until a write lands, so a
+    /// failed save or an unreadable note never loses one.
+    private var pendingClosed: [String] = []
+    /// The entries the section was last brought in step with; a sync with the
+    /// same entries does nothing (a tab switch or a divider drag writes no note).
+    private var lastPaneLogEntries: [PaneLog.Entry]?
+    private var paneLogTimer: Timer?
+    /// The machine state file was there but unreadable when the task opened:
+    /// the stand-in empty state must never empty 進行中 (closed records still
+    /// go in).
+    private var paneLogBlocked = false
+
     init(slug: String, app: AppModel) {
         self.slug = slug
         self.app = app
+        paneLogBlocked = FileManager.default.fileExists(
+            atPath: Paths.machineStateDir.appendingPathComponent(slug + ".json").path)
+            && PaneLog.machineState(slug: slug) == nil
         let loaded = app.store.read(slug)
         if loaded.isEmpty,
            FileManager.default.fileExists(atPath: app.store.noteURL(slug).path) {
@@ -2366,18 +2470,30 @@ final class TaskSession: ObservableObject {
         // else added on disk (vault sync / second instance / crash races) —
         // James lost a claude-eng id to exactly this class of race. Three-way
         // against baseText, so the user's own edits/deletions in the app are
-        // respected instead of resurrected.
-        let merged = TaskStore.mergeManifestLines(disk: disk, into: noteText, base: baseText)
+        // respected instead of resurrected. The 分頁紀錄 section is merged the
+        // same way (PaneLog.flush): a section that moved on disk — another
+        // Mac's blocks, a record edited in Obsidian — is taken from disk with
+        // only this Mac's 進行中 put back, and records not yet written go in.
+        let flush = PaneLog.flush(memory: noteText, disk: disk, base: baseText,
+                                  machine: app.paneLogMachine, pending: pendingClosed,
+                                  live: { [weak self] in
+                                      guard let self, !self.paneLogBlocked else { return nil }
+                                      return self.paneLogEntries()
+                                  })
+        let merged = flush.text
         if merged != noteText { noteText = merged }
-        // Concurrent-edit guard: disk moved since our last sync AND we hold
-        // local edits. The manifest merge above rescues session ids, but the
-        // external BODY edit would be silently overwritten — keep a recovery
-        // copy in the vault (visible in Obsidian, not scanned as a task).
-        if !disk.isEmpty, disk != baseText, disk != merged {
+        // Concurrent-edit guard: the text outside the section moved on disk
+        // since our last sync AND we hold local edits. The merges above rescue
+        // session ids and the section, but the external BODY edit would be
+        // silently overwritten — keep a recovery copy in the vault (visible in
+        // Obsidian, not scanned as a task).
+        if flush.conflictCopy {
             app.store.writeConflictCopy(slug, disk)
         }
         if disk != merged {
-            app.store.write(slug, merged)
+            if app.store.write(slug, merged) { pendingClosed.removeAll() }
+        } else {
+            pendingClosed.removeAll()
         }
         baseText = merged
     }
@@ -2439,6 +2555,14 @@ final class TaskSession: ObservableObject {
         noteText = disk
         suppressSave = false
         baseText = disk
+        // A closed-tab record whose write failed is not in the file read
+        // back: put it in again and save (rare; normally pending is empty).
+        let records = pendingClosed.filter { !PaneLog.containsClosed(noteText, record: $0) }
+        if !records.isEmpty {
+            noteText = records.reduce(noteText) {
+                PaneLog.addClosed($0, machine: app.paneLogMachine, record: $1)
+            }
+        }
     }
 
     private func scheduleMachineSave() {
@@ -2454,14 +2578,85 @@ final class TaskSession: ObservableObject {
         guard !deleted else { return }
         app.store.saveMachineState(slug, machine)
         refreshPaneNoteLines()
-        app.paneNoteExporter.schedule(self)
+        schedulePaneLogSync()
     }
 
     func flushAll() {
         commitPaneNotes() // quit / rename / delete: stamp what is uncommitted first
-        flushNote()
         flushMachine()
-        app.paneNoteExporter.flush(self)
+        syncPaneLog()
+        flushNote()
+    }
+
+    // MARK: - 分頁紀錄 (PaneLog)
+
+    /// The tabs as the section lists them: names, labels, notes, and the
+    /// conversation each AI tab ran (its hook report, else its launch id).
+    func paneLogEntries() -> [PaneLog.Entry] {
+        let teams = app.config.teams
+        let reports = Paths.paneSessionsDir
+        return PaneLog.entries(machine) { spec in
+            PaneLog.conversation(spec, report: PaneSessionFiles.read(directory: reports, paneID: spec.id),
+                                 teams: teams)
+        }
+    }
+
+    /// After a machine-state save (itself 0.5 s after the last keystroke): a
+    /// burst of note typing writes the task note once, as the retired vault
+    /// copy did.
+    private func schedulePaneLogSync() {
+        paneLogTimer?.invalidate()
+        paneLogTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.syncPaneLog() }
+        }
+    }
+
+    /// Bring the note's 分頁紀錄 in step: closed records not yet written go in,
+    /// this Mac's 進行中 follows the tabs. Nothing happens while the entries are
+    /// what was last synced (unless `force`) and no record waits. Edits made
+    /// elsewhere are read first — Obsidian, an AI session, the vault — unless
+    /// the app holds unsaved typing of its own, so a section write never
+    /// overwrites the rest of the note with a stale copy; then it saves at once.
+    func syncPaneLog(force: Bool = false) {
+        paneLogTimer?.invalidate()
+        paneLogTimer = nil
+        guard !deleted else { return }
+        let entries = paneLogBlocked ? nil : paneLogEntries()
+        guard force || !pendingClosed.isEmpty || entries != lastPaneLogEntries else { return }
+        guard !noteLoadFailed else { return } // records wait for a note that reads
+        reloadFromDiskIfChanged()
+        var next = noteText
+        for record in pendingClosed where !PaneLog.containsClosed(next, record: record) {
+            next = PaneLog.addClosed(next, machine: app.paneLogMachine, record: record)
+        }
+        if let entries { next = PaneLog.apply(next, machine: app.paneLogMachine, live: entries) }
+        lastPaneLogEntries = entries
+        if next != noteText {
+            suppressSave = true
+            noteText = next
+            suppressSave = false
+        }
+        if next != baseText || !pendingClosed.isEmpty { flushNote() }
+    }
+
+    /// What the task note editor shows: the note without its 分頁紀錄 section,
+    /// which typing there can then neither change nor revert.
+    var editorText: String {
+        if let cached = editorViewCache, cached.note == noteText { return cached.view }
+        let view = PaneLog.editorView(noteText)
+        editorViewCache = (noteText, view)
+        return view
+    }
+    private var editorViewCache: (note: String, view: String)?
+
+    /// The section to read in the notes column's 分頁紀錄 popover; nil = the
+    /// note has none.
+    var paneLogSection: String? { PaneLog.readable(noteText) }
+
+    /// An edit in the task note editor: the section goes back where it was.
+    func setEditorText(_ view: String) {
+        let next = PaneLog.spliceEditorEdit(noteText, newView: view)
+        if next != noteText { noteText = next }
     }
 
     // MARK: - Panes
@@ -2505,7 +2700,12 @@ final class TaskSession: ObservableObject {
     /// file location, so resuming uses the right claude. Lets the user get
     /// back into a task's conversation the app was never told about.
     func resumableSessions() -> [(sid: String, team: String)] {
-        let openSids = Set(machine.panes.compactMap { $0.sessionID })
+        // Open = launched with it, or running it now by its tab's own report:
+        // the 分頁紀錄 writes the conversation of a tab that started claude by
+        // hand into the note, and that one is not to be resumed twice.
+        let reports = Paths.paneSessionsDir
+        let openSids = Set(machine.panes.compactMap { $0.sessionID?.lowercased() })
+            .union(machine.panes.compactMap { PaneSessionFiles.read(directory: reports, paneID: $0.id)?.sid })
         let ids = SessionDiscovery.resumableReferences(
             in: noteText, openSessionIDs: openSids
         )
@@ -2688,6 +2888,13 @@ final class TaskSession: ObservableObject {
     }
 
     func closePane(_ spec: PaneSpec) {
+        // 分頁紀錄: what the tab was goes to 已關閉 — its name, label, last note
+        // (stamped like any commit) and the conversation it ran, read before
+        // its session report is removed below. A plain shell tab without a
+        // note leaves no record. (The one path that takes a pane out of a
+        // task: the pane ⋯ menu's 關閉 and the exited bar's 關閉 both land here.)
+        commitPaneNotes()
+        let record = closedRecord(spec.id)
         // Tab mode: closing the tab on show hands over to its neighbour —
         // worked out before the layout loses the pane.
         let closingShownTab = isTabMode && selectedTab == spec.id
@@ -2714,6 +2921,25 @@ final class TaskSession: ObservableObject {
         }
         // The pane's session report dies with it (spec ids are never reused).
         PaneSessionFiles.remove(directory: Paths.paneSessionsDir, paneID: spec.id)
+        // Machine state and note saved together, now: the tab gone from one
+        // and recorded in the other.
+        flushMachine()
+        if let record {
+            pendingClosed.append(record)
+            syncPaneLog(force: true)
+        } else {
+            syncPaneLog()
+        }
+    }
+
+    /// The 已關閉 record pane `id` leaves when closed now; nil = nothing to
+    /// record (a plain shell tab without a note).
+    private func closedRecord(_ id: String) -> String? {
+        guard let spec = spec(id) else { return nil }
+        let conversation = PaneLog.conversation(
+            spec, report: PaneSessionFiles.read(directory: Paths.paneSessionsDir, paneID: id),
+            teams: app.config.teams)
+        return PaneLog.entry(spec, conversation: conversation).map { PaneLog.closedRecord($0, at: Date()) }
     }
 
     /// The task's permanent id (frontmatter `id`, rename-proof). Stamped at

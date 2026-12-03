@@ -6,9 +6,10 @@ import Foundation
 /// Stored in the pane spec (`PaneSpec.note`), machine-local like the pane's
 /// name and AI-account label, so it goes wherever the spec goes: renaming the
 /// pane or changing its label or account keeps it, and closing the pane drops
-/// it with the spec. It is never written into the task's markdown note in the
-/// vault (whose only structure stays the session manifest) and never reaches
-/// the daemon (PaneSpec is not on the wire).
+/// it with the spec. The task's markdown note mirrors it in its 分頁紀錄
+/// section (`PaneLog`): 進行中 follows every edit, and a closed pane's last
+/// note stays there under 已關閉. It never reaches the daemon (PaneSpec is not
+/// on the wire).
 ///
 /// The notes column shows one pane's note at a time, above the task note:
 /// the tab on show in tab mode, the pane last focused in split mode

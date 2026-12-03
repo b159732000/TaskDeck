@@ -1633,6 +1633,8 @@ struct NotesColumn: View {
     /// The pane-note section above the task note, folded or not (global, like
     /// the quota block).
     @AppStorage("paneNoteExpanded") private var paneNoteExpanded = true
+    /// The 分頁紀錄 popover (the section the editor leaves out).
+    @State private var showPaneLog = false
 
     /// The column is a fixed budget: header, the pane-note section (its own
     /// height: it grows with the note up to a cap), editor (never below
@@ -1700,6 +1702,18 @@ struct NotesColumn: View {
                     .menuIndicator(.hidden)
                     .frame(width: 24, height: 18)
                     .help("在右欄開小終端（不佔主終端格的空間）")
+                if let paneLog = session.paneLogSection {
+                    HeaderIconButton(icon: "clock.arrow.circlepath",
+                                     help: "分頁紀錄：每個分頁的備註和對話，關掉的分頁也留著（在 Obsidian 筆記的最後）") {
+                        showPaneLog.toggle()
+                    }
+                    .popover(isPresented: $showPaneLog, arrowEdge: .bottom) {
+                        PaneLogPopover(section: paneLog) {
+                            showPaneLog = false
+                            model.openInObsidian(session.slug)
+                        }
+                    }
+                }
                 HeaderIconButton(icon: "arrow.up.forward.app",
                                  help: "在 Obsidian 開啟") {
                     model.openInObsidian(session.slug)
@@ -1734,9 +1748,12 @@ struct NotesColumn: View {
 
             // NSTextView-backed: gives us ⌘B / ⌘I / ⌘⇧X markdown wrapping and a
             // reliable "became focus zone" signal (becomeFirstResponder).
+            // The note without its 分頁紀錄 section (PaneLog), which JamesDesk
+            // keeps: typing here can neither change nor revert it, and its
+            // updates never move the caret. The header's 分頁紀錄 button shows it.
             MarkdownNotesEditor(
-                text: Binding(get: { session.noteText },
-                              set: { session.noteText = $0 }),
+                text: Binding(get: { session.editorText },
+                              set: { session.setEditorText($0) }),
                 fontSize: 13 * model.uiScale,
                 onFocus: { session.focus(.notes) }
             )

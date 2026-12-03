@@ -43,7 +43,7 @@ public enum Paths {
     }
 }
 
-public struct TeamDef: Codable, Identifiable, Equatable {
+public struct TeamDef: Codable, Identifiable, Equatable, Sendable {
     /// Shell command or alias typed into the pane, e.g. "claude3".
     public var id: String
     public var label: String

@@ -47,7 +47,9 @@ unix socket ↔ `taskdeckd` (owns every PTY). Public, source-available repo
   `## Resources` section — URL
   bullets the "open resources" button launches (`ResourceOps.parse`), where
   tab snapshots rewrite ONLY the `### Chrome` / `### Safari` subsections
-  (`ResourceOps.setSnapshot`). Never add other template sections or
+  (`ResourceOps.setSnapshot`); and (c) the `## 分頁紀錄` section at the end
+  (`PaneLog`: each Mac's tabs and closed tabs, between JamesDesk's comment
+  markers — never edit the markers). Never add other template sections or
   reformat the rest of a note.
 - AI pane resume: uuid is written to the note first, then the session
   starts with `--session-id`; restart uses `-r <uuid> || --session-id

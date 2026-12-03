@@ -147,7 +147,11 @@ instead of `.system(size:)` and literal colours in new UI.
     launches (`ResourceOps.parse`); tab snapshots rewrite ONLY the
     `### Chrome` / `### Safari` subsections (`ResourceOps.setSnapshot`);
   - the **auto-archive annotation**: one trailing `> 🗄 …` blockquote when a
-    task auto-archives after 30d of silence (`autoArchiveSweep`).
+    task auto-archives after 30d of silence (`autoArchiveSweep`);
+  - the **`## 分頁紀錄` section** at the end (`PaneLog`, see the pane-note
+    bullets below): from its heading (followed by the `<!-- JamesDesk 維護…`
+    notice) to `<!-- JamesDesk 分頁紀錄 結束 -->`. Never edit its markers;
+    anything around it is the user's.
   Concurrent-edit safety: if an external (Obsidian) edit raced an in-app
   save, the external version is preserved under `<tasksDir>/conflicts/`.
 - A task shows every AI account it is running (James 2026-12-03;
@@ -237,11 +241,11 @@ instead of `.system(size:)` and literal colours in new UI.
   AI Session 紀錄 / the account menus never read either field. Both are
   absent until set, so an untouched pane's JSON is unchanged.
 - A pane's own note (James 2026-12-03: every tab gets its own note):
-  `PaneSpec.note`, free text kept beside `customTitle` / `teamLabel` —
-  machine-local, never in the task's markdown note (its format is untouched),
+  `PaneSpec.note`, free text kept beside `customTitle` / `teamLabel` — the
+  source, machine-local; the task note's 分頁紀錄 only mirrors it (below);
   never on the wire. Stored as typed, "" = absent (`PaneNoteRules`). It lives
-  and dies with the spec: rename / relabel / rebind keep it, closing the pane
-  drops it. The notes column shows one pane's note in a section above the
+  with the spec: rename / relabel / rebind keep it, closing the pane drops it
+  (its last version stays in the 分頁紀錄's 已關閉). The notes column shows one pane's note in a section above the
   task note (`PaneNoteSection`): the tab on show in tab mode (分頁備註), else
   the pane last focused (終端備註; the first grid pane when none), a side pane
   whenever it was the one last focused (`PaneNoteRules.target`). It folds
@@ -281,16 +285,49 @@ instead of `.system(size:)` and literal colours in new UI.
   after it — kept, as the status line keeps its own). Unchanged, moved or
   re-indented lines, blank lines, rules and fenced code are left alone; the
   baseline is the note as loaded (`PaneNoteCommits`), so nothing is stamped
-  after the fact. The stored note, the tab line and the vault copy all carry
+  after the fact. The stored note, the tab line and the 分頁紀錄 all carry
   the stamps; the editor keeps the caret on its character across them
   (`PaneNoteRules.insertionOffset`).
-- Pane notes also go to the vault as a read-only copy (James 2026-12-03: a
-  git backup, readable in Obsidian elsewhere): one file per task with notes,
-  `<tasksDir>/分頁備註/<slug> · 分頁備註.md` (`PaneNoteExport`; the scan and
-  `tasks/*.md` readers never recurse, the suffix keeps `[[slug]]` on the
-  note) — rewritten 2 s after a machine-state save that changed it, once at
-  launch, on rename / delete; removed when no pane has a note. Only files
-  carrying its notice line are ever overwritten or removed; never git.
+- 分頁紀錄 (James 2026-12-04: the tabs' notes belong in the task note, so a
+  task split over tabs shows where each one got to, and a tab closed when its
+  work is done still says what it did): a `## 分頁紀錄` section appended at the
+  end of the task's markdown note (`PaneLog`). Per Mac — found by `mac:<id>`
+  in its markers, an id hashed from the host UUID (`MachineIdentity`), headed
+  by the computer name — a 進行中 block lists every tab with a note or an AI
+  conversation (name, account label, note as a blockquote, `對話：<team>
+  <sid>` from the tab's hook report, else its launch id), rewritten 2 s after
+  a machine-state save that changed it, at launch for every task, every 20 s
+  for open tasks (a `/clear` changes the conversation); and a 已關閉 block
+  where `TaskSession.closePane` — the only path that takes a pane out of a
+  task (the ⋯ menu's 關閉, the exited bar's 關閉) — inserts the closed tab's
+  record (close time `yyMMddHHmm`, last note stamped like a commit, its
+  conversation), newest first. A plain shell tab without a note is neither
+  listed nor recorded. The app never changes or removes a record once
+  written (James edits them in Obsidian), never touches another Mac's
+  blocks, and keeps one Mac's blocks one run of lines whose insertions sit
+  between non-blank lines, so two Macs' changes merge through git without a
+  conflict (selftest runs `git merge-file`). Notes are quoted so no note line
+  reads as the note's structure (manifest, `---`, `## 狀態`, `#` title). A
+  task gets the section only once a tab has a note or a tab was closed; it
+  goes again (the note as before) when neither holds. Deleting a task trashes
+  the note as it stands (no records — there is nothing left to record in);
+  收尾 keeps the tabs, so they stay in 進行中.
+  The task note editor never shows the section (`TaskSession.editorText`,
+  `PaneLog.editorSplit` / `spliceEditorEdit`): typing there can neither
+  change nor revert it, its updates never move the caret, and an edit puts it
+  back between the same text. The notes header's 分頁紀錄 button (shown when
+  the note has one) reads it in a popover. Saving (`PaneLog.flush`, inside
+  `flushNote`) takes a section that changed on disk — another Mac's blocks, a
+  record edited in Obsidian — and puts back only this Mac's 進行中 plus
+  records not yet written (`pendingClosed`, kept until a write lands); a
+  conflict copy is kept only when the text OUTSIDE the section changed on
+  disk and would be overwritten. A section write first reloads the note from
+  disk unless the app holds unsaved typing, so it never overwrites an AI's or
+  Obsidian's edit with a stale copy. The 續上 list leaves out conversations
+  an open tab is running by its own report (the section now names them).
+  It replaces the read-only `<tasksDir>/分頁備註/` copies (2026-12-03 → 04): at
+  launch a copy carrying JamesDesk's notice goes to the Trash once every note
+  line in it is in its task note's section, then the folder if empty.
 - The main window's task survives a relaunch (UserDefaults `selectedTask`,
   plus `selectedTaskKey` = its permanent id for a rename in between;
   `LaunchSelectionRules`); it used to be the first active task every time,

@@ -157,10 +157,50 @@ struct PaneNoteSection: View {
         .frame(height: PaneNoteLayout.rowHeight)
         .contentShape(Rectangle())
         .onTapGesture { expanded.toggle() }
-        .help("每個\(noun)各自一則備註，只存在這台 Mac，不寫進 Obsidian 筆記。改名、改 AI 帳號都會保留；關閉這個\(noun)時一起刪除。點這一列收合／展開。")
+        .help("每個\(noun)各自一則備註，存在這台 Mac，也自動記到這個任務筆記最後的「分頁紀錄」（Obsidian 看得到）。改名、改 AI 帳號都會保留；關閉這個\(noun)後，最後的備註留在「分頁紀錄」的「已關閉」。點這一列收合／展開。")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("\(title)，\(paneName)，\(expanded ? "已展開" : "已收合")")
+    }
+}
+
+/// The task note's 分頁紀錄 section, read-only (`PaneLog.readable`): the task
+/// note editor leaves it out so typing there can never change it, and this is
+/// where it is read in the app. Opened from the notes column's header.
+struct PaneLogPopover: View {
+    let section: String
+    let onOpenInObsidian: () -> Void
+
+    private var textHeight: CGFloat {
+        let lines = section.components(separatedBy: "\n").count
+        return min(360, CGFloat(lines) * 15.5 + 6)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("分頁紀錄")
+                .font(Theme.Fonts.display(13, .semibold))
+                .foregroundStyle(Theme.text)
+            Text("JamesDesk 自動維護：「進行中」跟著分頁備註更新，關掉的分頁留在「已關閉」。這裡唯讀；它在 Obsidian 筆記的最後，「已關閉」可以在那裡改。")
+                .font(Theme.Fonts.ui(11))
+                .foregroundStyle(Theme.text3)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                Text(section)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.text2)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: textHeight)
+            HStack {
+                Spacer()
+                Button("在 Obsidian 開啟", action: onOpenInObsidian)
+                    .controlSize(.small)
+            }
+        }
+        .padding(14)
+        .frame(width: 460)
     }
 }
 

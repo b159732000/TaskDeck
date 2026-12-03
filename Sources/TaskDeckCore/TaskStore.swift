@@ -77,10 +77,11 @@ public struct PaneSpec: Codable, Identifiable, Equatable, Sendable {
     /// Session 紀錄 or the account menus.
     public var teamLabel: String?
     /// The pane's own note, free text (`PaneNoteRules`): what this terminal
-    /// is for, kept beside its name and label. Machine-local — never written
-    /// into the task's markdown note — and absent until written; nil = none.
-    /// It lives and dies with the spec: a rename or a relabel keeps it,
-    /// closing the pane drops it.
+    /// is for, kept beside its name and label, and absent until written; nil
+    /// = none. This is the source: the task note's 分頁紀錄 section only
+    /// mirrors it (`PaneLog`). It lives with the spec — a rename or a relabel
+    /// keeps it; closing the pane drops it here and leaves its last version
+    /// in the section's 已關閉.
     public var note: String?
 
     public init(id: String = UUID().uuidString, title: String, kind: String,
@@ -325,13 +326,20 @@ public final class TaskStore {
         machineCache.removeValue(forKey: slug)
     }
 
-    public func write(_ slug: String, _ text: String) {
+    /// false = the file system refused (logged); the file is as it was.
+    @discardableResult
+    public func write(_ slug: String, _ text: String) -> Bool {
         // Atomic: the note is the source of truth and lives in a synced vault —
         // a torn/half write here would be propagated to other machines. Better
         // to keep the last good file than emit a truncated one.
-        do { try text.data(using: .utf8)?.write(to: noteURL(slug), options: .atomic) }
-        catch { NSLog("TaskDeck: note write failed for \(slug): \(error)") }
-        invalidateCaches(slug)
+        defer { invalidateCaches(slug) }
+        do {
+            try Data(text.utf8).write(to: noteURL(slug), options: .atomic)
+            return true
+        } catch {
+            NSLog("TaskDeck: note write failed for \(slug): \(error)")
+            return false
+        }
     }
 
     /// Preserve an externally-edited version that would otherwise be
