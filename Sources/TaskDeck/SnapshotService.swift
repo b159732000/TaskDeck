@@ -117,6 +117,8 @@ final class SnapshotService {
             // The task the tab strip treats as on screen ("" = none: another
             // app in front, or no task window key).
             sidecar["onScreen"] = model.taskOnScreen() ?? ""
+            // The 新終端 menu's AI entries, one per configured team, in order.
+            sidecar["newTerminalMenu"] = model.config.teams.map { "AI · \($0.label)" }
         }
         guard let data = try? JSONSerialization.data(withJSONObject: sidecar, options: [.prettyPrinted, .sortedKeys]) else {
             return nil

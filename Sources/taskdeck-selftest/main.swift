@@ -2671,6 +2671,24 @@ check("task accounts: a note or the tab on show is no change to look at; a label
       && TaskAccountRules.inputs({ var m = acctMachine; m.panes[3].customTitle = "新名字"; return m }())
           != TaskAccountRules.inputs(acctMachine))
 
+// MARK: claude-aigw — James's personal gateway budget, a team in config only
+
+let aigwTeams = [
+    TeamDef(id: "claude", label: "Claude", kind: "claude", configDir: "~/.claude"),
+    TeamDef(id: "claude-ext5", label: "Claude Extended 5", kind: "claude", configDir: "~/.claude-ext5"),
+    TeamDef(id: "claude-aigw", label: "Claude aigw（自費額度・緊急用）", kind: "claude",
+            args: "--dangerously-skip-permissions", configDir: "~/.claude"),
+]
+check("aigw: its chip reads 「aigw」",
+      AccountRules.shortAlias("claude-aigw") == "aigw"
+      && TaskAccountRules.chip(TaskAccountRules.Account(team: "claude-aigw", panes: ["x"])) == "aigw")
+check("aigw: a claude started by hand on ~/.claude still maps to claude, listed before it",
+      AccountRules.team(configDir: nil, teams: aigwTeams) == "claude"
+      && AccountRules.team(configDir: "~/.claude", teams: aigwTeams) == "claude")
+check("aigw: a pane launched as claude-aigw counts as claude-aigw (its team), whatever its CLI reports",
+      TaskAccountRules.account(PaneSpec(title: "claude-aigw", kind: "ai", team: "claude-aigw"),
+                               aiOpen: true, running: "claude") == "claude-aigw")
+
 // MARK: the window a tab is on show in — told by its role, not its autosave name
 
 let swiftUIName = "SwiftUI.WindowGroup<SwiftUI.ModifiedContent<TaskDeck.ContentView>>-1-AppWindow-1"
