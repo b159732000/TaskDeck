@@ -152,7 +152,8 @@ instead of `.system(size:)` and literal colours in new UI.
   save, the external version is preserved under `<tasksDir>/conflicts/`.
 - A task shows every AI account it is running (James 2026-12-03;
   `TaskAccountRules`, `AppModel.taskAccounts`): one header chip per account
-  in tab order (×N; a click shows that tab, ×N offers a menu of them), one
+  in tab order (×N; a click shows that tab, ×N pops an NSMenu of them — a
+  plain Button like the others, since a SwiftUI Menu label loses its capsule), one
   「eng·ext2·claude」 chip in the sidebar row (tail-cut, gives way first), and
   the lane header's 「N 帳號」 counts the same lists. A tab counts only while
   an AI CLI is open in it — the activity sampler's process fact, never

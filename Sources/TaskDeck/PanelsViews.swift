@@ -962,22 +962,53 @@ struct TaskAccountChips: View {
     @ViewBuilder
     private func chip(_ account: TaskAccountRules.Account) -> some View {
         if account.panes.count > 1 {
-            Menu {
-                ForEach(account.panes, id: \.self) { id in
-                    Button(model.paneName(slug, id)) { session.showPane(id) }
-                }
+            // A plain button like the single chips — a SwiftUI Menu label
+            // loses its capsule on macOS — whose click pops a real menu of
+            // the tabs running this account.
+            Button {
+                PopUpMenu.show(account.panes.map { id in
+                    (title: model.paneName(slug, id), action: { session.showPane(id) })
+                })
             } label: {
                 label(account)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            .buttonStyle(.plain)
+            .accessibilityHint("選一個分頁")
         } else if let id = account.panes.first {
             Button { session.showPane(id) } label: { label(account) }
                 .buttonStyle(.plain)
         } else {
             // Pinned, and no tab runs it right now.
             label(account)
+        }
+    }
+}
+
+/// A plain AppKit menu at the pointer, for a control that has to look exactly
+/// like its Button siblings (a SwiftUI Menu label loses its background).
+@MainActor
+enum PopUpMenu {
+    static func show(_ items: [(title: String, action: () -> Void)]) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let target = Target(items.map(\.action))
+        for (index, item) in items.enumerated() {
+            let entry = NSMenuItem(title: item.title, action: #selector(Target.fire(_:)), keyEquivalent: "")
+            entry.target = target
+            entry.tag = index
+            menu.addItem(entry)
+        }
+        // Tracking runs here until the menu closes; `target` lives that long.
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        withExtendedLifetime(target) {}
+    }
+
+    private final class Target: NSObject {
+        let actions: [() -> Void]
+        init(_ actions: [() -> Void]) { self.actions = actions }
+        @objc func fire(_ sender: NSMenuItem) {
+            guard actions.indices.contains(sender.tag) else { return }
+            actions[sender.tag]()
         }
     }
 }
