@@ -2562,6 +2562,115 @@ check("export file: the task scan never takes a copy for a task",
       TaskStore(dir: exportTasks).scan().map(\.id) == ["Agent 遊戲"])
 try? FileManager.default.removeItem(at: exportTasks)
 
+// MARK: a task's AI accounts — every one its open AI conversations run
+
+func acctPane(_ id: String, kind: String = "shell", team: String? = nil, label: String? = nil,
+              side: Bool = false) -> PaneSpec {
+    PaneSpec(id: id, title: kind == "ai" ? (team ?? "ai") : "shell", kind: kind, team: team,
+             location: side ? "side" : nil, teamLabel: label)
+}
+check("task accounts: a tab counts only while an AI conversation is open in it (label or not)",
+      TaskAccountRules.account(acctPane("p", kind: "ai", team: "claude-eng"), aiOpen: false,
+                               running: "claude-eng") == nil
+      && TaskAccountRules.account(acctPane("p", label: "claude-eng"), aiOpen: false, running: nil) == nil)
+check("task accounts: the tab's own label wins over an AI pane's team and what its CLI runs",
+      TaskAccountRules.account(acctPane("p", kind: "ai", team: "claude", label: "claude-ext2"),
+                               aiOpen: true, running: "claude-eng") == "claude-ext2")
+check("task accounts: an explicit 不標明 leaves the tab out",
+      TaskAccountRules.account(acctPane("p", kind: "ai", team: "claude", label: ""),
+                               aiOpen: true, running: "claude") == nil)
+check("task accounts: an AI pane's launch team comes before what its CLI runs",
+      TaskAccountRules.account(acctPane("p", kind: "ai", team: "claude-eng"), aiOpen: true,
+                               running: "claude") == "claude-eng")
+check("task accounts: claude started by hand in a shell counts as the account it runs",
+      TaskAccountRules.account(acctPane("p"), aiOpen: true, running: "claude-ext2") == "claude-ext2")
+check("task accounts: an account that cannot be told is left out, never guessed",
+      TaskAccountRules.account(acctPane("p"), aiOpen: true, running: nil) == nil
+      && TaskAccountRules.account(acctPane("p"), aiOpen: true, running: "") == nil)
+
+// 「Agent 遊戲」 as it runs: five tabs, a side pane, a plain shell.
+var acctMachine = TaskMachineState()
+acctMachine.panes = [
+    acctPane("S", side: true),
+    acctPane("A333", label: "claude"),
+    acctPane("06F1", kind: "ai", team: "claude"),
+    acctPane("04DE"),
+    acctPane("2768", label: "claude-ext2"),
+    acctPane("AC0C", label: "claude-eng"),
+    acctPane("X"),
+]
+acctMachine.layout = .split(axis: "v", ratio: 0.5, a: .pane("AC0C"),
+    b: .split(axis: "v", ratio: 0.5,
+              a: .split(axis: "h", ratio: 0.5,
+                        a: .split(axis: "h", ratio: 0.5, a: .pane("2768"), b: .pane("04DE")),
+                        b: .pane("06F1")),
+              b: .split(axis: "h", ratio: 0.5, a: .pane("A333"), b: .pane("X"))))
+let acctOpen: Set<String> = ["AC0C", "2768", "04DE", "06F1", "A333", "S"] // X: a plain shell
+let acctRunning = ["AC0C": "claude-eng", "2768": "claude-ext2", "04DE": "claude-eng",
+                   "06F1": "claude", "A333": "claude", "S": "claude-product"]
+func acctDisplay(_ machine: TaskMachineState, open: Set<String> = acctOpen) -> TaskAccountRules.Display {
+    TaskAccountRules.display(machine, aiOpen: { open.contains($0) }, running: { acctRunning[$0] })
+}
+let acctAuto = acctDisplay(acctMachine)
+check("task accounts: in tab order, side panes after, one entry per account with its tabs",
+      !acctAuto.pinned && acctAuto.accounts == [
+          TaskAccountRules.Account(team: "claude-eng", panes: ["AC0C", "04DE"]),
+          TaskAccountRules.Account(team: "claude-ext2", panes: ["2768"]),
+          TaskAccountRules.Account(team: "claude", panes: ["06F1", "A333"]),
+          TaskAccountRules.Account(team: "claude-product", panes: ["S"]),
+      ])
+check("task accounts: header chips use the tab chips' short names, ×N for several tabs",
+      acctAuto.accounts.map(TaskAccountRules.chip) == ["eng ×2", "ext2", "claude ×2", "product"])
+check("task accounts: an ended conversation drops out (its tab no longer counts)",
+      acctDisplay(acctMachine, open: acctOpen.subtracting(["04DE", "S"])).accounts.map(TaskAccountRules.chip)
+          == ["eng", "ext2", "claude ×2"])
+check("task accounts: no AI conversation open → nothing to show",
+      acctDisplay(acctMachine, open: []) == .empty)
+var acctPinned = acctMachine
+acctPinned.pinnedTeams = ["claude-ext2", "claude-dataset", "claude-ext2"]
+let acctPinnedShown = acctDisplay(acctPinned)
+check("task accounts: pinned, the picked list shows in its order, each with the live tabs that run it",
+      acctPinnedShown.pinned && acctPinnedShown.accounts == [
+          TaskAccountRules.Account(team: "claude-ext2", panes: ["2768"]),
+          TaskAccountRules.Account(team: "claude-dataset", panes: []),
+      ])
+check("task accounts: a pin stays put while the tabs change",
+      acctDisplay(acctPinned, open: []).teams == ["claude-ext2", "claude-dataset"])
+acctPinned.pinnedTeams = nil
+check("task accounts: 恢復自動 follows the tabs again", acctDisplay(acctPinned) == acctAuto)
+let acctSaved = (try? tabsEncoder.encode(acctMachine)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+var acctPinnedSave = acctMachine
+acctPinnedSave.pinnedTeams = ["claude-eng"]
+let acctPinnedReloaded = (try? tabsEncoder.encode(acctPinnedSave))
+    .flatMap { try? JSONDecoder().decode(TaskMachineState.self, from: $0) }
+check("task accounts: a pin survives a save and reload; unpinned, no key is written",
+      acctPinnedReloaded?.pinnedTeams == ["claude-eng"] && !acctSaved.contains("pinnedTeams"))
+let acctLegacy = try? JSONDecoder().decode(TaskMachineState.self, from: Data(tabsLegacyState.utf8))
+check("task accounts: an existing task's hand-set primaryTeam is not a pin — it starts automatic",
+      acctLegacy?.primaryTeam == "claude-eng" && acctLegacy?.pinnedTeams == nil
+      && acctLegacy.map { acctDisplay($0, open: []) } == .empty
+      && acctLegacy.map { acctDisplay($0, open: ["D197384B"]).teams } == ["claude-eng"]
+      && acctLegacy.flatMap { try? tabsEncoder.encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
+          == tabsLegacyState)
+check("task accounts: the sidebar's one chip joins the short names with 「·」",
+      TaskAccountRules.joined(acctDisplay(acctMachine, open: ["AC0C", "2768", "06F1"])) == "eng·ext2·claude"
+      && TaskAccountRules.joined(.empty) == nil)
+check("task accounts: a long list is cut at 18 characters with …, never on a dangling 「·」",
+      TaskAccountRules.joined(acctAuto) == "eng·ext2·claude·pr…"
+      && TaskAccountRules.joined(acctAuto, maxCharacters: 16) == "eng·ext2·claude…")
+check("task accounts: the tooltip names every account and the tabs that run it",
+      TaskAccountRules.help(acctDisplay(acctMachine, open: ["AC0C", "04DE", "2768"])) { $0 }
+          == "開著的 AI 對話用的帳號（跟著分頁）：\n· claude-eng ×2：AC0C、04DE\n· claude-ext2：2768\n右鍵可固定顯示")
+check("task accounts: a lane's 「N 帳號」 counts each account once across its tasks",
+      TaskAccountRules.distinctCount([acctAuto, acctPinnedShown, .empty]) == 5)
+check("task accounts: a note or the tab on show is no change to look at; a label or a rename is",
+      TaskAccountRules.inputs({ var m = acctMachine; m.panes[1].note = "x"; m.activeTab = "2768"; return m }())
+          == TaskAccountRules.inputs(acctMachine)
+      && TaskAccountRules.inputs({ var m = acctMachine; m.panes[3].teamLabel = "claude"; return m }())
+          != TaskAccountRules.inputs(acctMachine)
+      && TaskAccountRules.inputs({ var m = acctMachine; m.panes[3].customTitle = "新名字"; return m }())
+          != TaskAccountRules.inputs(acctMachine))
+
 // MARK: the window a tab is on show in — told by its role, not its autosave name
 
 let swiftUIName = "SwiftUI.WindowGroup<SwiftUI.ModifiedContent<TaskDeck.ContentView>>-1-AppWindow-1"

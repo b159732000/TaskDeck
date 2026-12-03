@@ -202,6 +202,12 @@ public struct TaskMachineState: Codable, Equatable, Sendable {
     /// tab (`TerminalTabRules.selected`); cleared when the task goes back to
     /// split.
     public var activeTab: String?
+    /// The AI accounts the task shows when picked by hand (固定顯示, team ids
+    /// in order); nil = automatic, every account its open AI conversations run
+    /// (`TaskAccountRules`). Absent until pinned, so every task starts — and an
+    /// existing file decodes — automatic. `primaryTeam` above, the old manual
+    /// account, is kept as written but no longer read.
+    public var pinnedTeams: [String]?
 
     public var rememberedChromeWindows: [Int] {
         chromeWindowIDs ?? chromeWindowID.map { [$0] } ?? []
@@ -217,6 +223,7 @@ public struct TaskMachineState: Codable, Equatable, Sendable {
         chromeWindowIDs = nil
         viewMode = nil
         activeTab = nil
+        pinnedTeams = nil
     }
 }
 

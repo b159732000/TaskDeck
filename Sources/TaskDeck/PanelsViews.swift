@@ -21,6 +21,8 @@ struct SidebarView: View {
     @State private var deletingSlug: String?
     @State private var statusSlug: String?
     @State private var statusText = ""
+    /// 帳號 → 固定顯示…: the task whose accounts are being picked.
+    @State private var pinningSlug: String?
     @State private var hoveredSlug: String?
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
@@ -284,6 +286,14 @@ struct SidebarView: View {
                     + "版面設定將被刪除，筆記會移到「垃圾桶」（可救回）。此動作不可從 App 內復原。")
             }
         }
+        .sheet(isPresented: Binding(
+            get: { pinningSlug != nil },
+            set: { if !$0 { pinningSlug = nil } }
+        )) {
+            if let slug = pinningSlug {
+                TaskAccountPinSheet(model: model, slug: slug) { pinningSlug = nil }
+            }
+        }
     }
 
     private var normalizedSearchQuery: String {
@@ -415,9 +425,11 @@ struct SidebarView: View {
         return "最久 " + activityDuration(seconds)
     }
 
+    /// How many AI accounts the lane's tasks show (`TaskAccountRules`, the
+    /// same lists as their chips).
     private func accountsText(_ tasks: [TaskNote]) -> String {
-        let teams = Set(tasks.compactMap { model.taskTeam($0.id) })
-        return teams.isEmpty ? "" : "\(teams.count) 帳號"
+        let count = TaskAccountRules.distinctCount(tasks.map { model.taskAccounts($0.id) })
+        return count == 0 ? "" : "\(count) 帳號"
     }
 
     /// 長期運行 header: the most pressing live state in the lane, so a
@@ -678,16 +690,22 @@ struct SidebarView: View {
                         .background(Theme.Lane.you.opacity(0.16), in: Capsule())
                         .help(priorityAlert ? "主線 AI 已完成，正在等你查看" : "主線任務")
                     }
-                    // The account set by hand — cached, no per-render disk.
-                    if let team = model.taskTeam(t.id) {
-                        Text(QuotaGrid.shortAlias(team))
-                            .help("\(team)（右鍵 → 帳號 可改）")
+                    // Every AI account the task's open conversations run, or
+                    // the pinned list — one chip, cached, no per-render disk.
+                    // It gives way first (and cuts its tail) when the row is
+                    // full, so the other marks keep the room they had.
+                    let accounts = model.taskAccounts(t.id)
+                    if let joined = TaskAccountRules.joined(accounts) {
+                        Text(joined)
                             .font(Theme.Fonts.mono(9 * model.uiScale, .medium))
                             .foregroundStyle(Theme.accent)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Theme.accent.opacity(0.14), in: Capsule())
+                            .layoutPriority(-1)
+                            .help(model.taskAccountsHelp(t.id))
                     }
                     // What a stop left running — why the task is in AI 執行中
                     // although the conversation itself has stopped.
@@ -837,8 +855,11 @@ struct SidebarView: View {
                     Label("置頂（常駐、不封存）", systemImage: "pin")
                 }
             }
-            Menu("帳號：\(model.taskTeam(t.id) ?? "未設定")") {
-                TaskAccountMenuItems(model: model, slug: t.id)
+            let accounts = model.taskAccounts(t.id)
+            Menu("帳號：\(TaskAccountRules.joined(accounts) ?? "自動")\(accounts.pinned ? "（固定）" : "")") {
+                TaskAccountModeMenuItems(pinned: accounts.pinned,
+                                         onAuto: { model.setPinnedTeams(t.id, nil) },
+                                         onPin: { pinningSlug = t.id })
             }
             Button("在新視窗開啟") { openWindow(id: "task", value: t.id) }
             Button("在 Obsidian 開啟") { model.openInObsidian(t.id) }
@@ -892,36 +913,157 @@ private struct SidebarChrome: ViewModifier {
     }
 }
 
-/// The choices for which account a task uses (sidebar context menu, header
-/// chip): ✓ marks the one set by hand, 「正在跑」 what the AI CLIs in its
-/// terminals actually run right now — so fixing a stale pick is one click.
-struct TaskAccountMenuItems: View {
+/// The task header's account chips (James 2026-12-03): one per AI account its
+/// open conversations run, in tab order, ×N when several tabs run it. A click
+/// shows that tab (×N: a menu of those tabs); right-click switches between
+/// automatic and a list pinned by hand, which wears a small pin. Nothing at
+/// all while no AI conversation is open (the sidebar's 帳號 menu still pins).
+struct TaskAccountChips: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var session: TaskSession
+    let slug: String
+    @State private var pinning = false
+
+    var body: some View {
+        let display = model.taskAccounts(slug)
+        HStack(spacing: 4) {
+            if display.pinned {
+                Image(systemName: "pin")
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(Theme.text3)
+                    .help("帳號是固定顯示的（右鍵 → 恢復自動，改回跟著分頁）")
+            }
+            ForEach(display.accounts, id: \.team) { account in
+                chip(account)
+            }
+        }
+        .contextMenu {
+            TaskAccountModeMenuItems(pinned: display.pinned,
+                                     onAuto: { model.setPinnedTeams(slug, nil) },
+                                     onPin: { pinning = true })
+        }
+        .help(model.taskAccountsHelp(slug))
+        .sheet(isPresented: $pinning) {
+            TaskAccountPinSheet(model: model, slug: slug) { pinning = false }
+        }
+    }
+
+    private func label(_ account: TaskAccountRules.Account) -> some View {
+        Text(TaskAccountRules.chip(account))
+            .font(Theme.Fonts.mono(10, .medium))
+            .foregroundStyle(account.panes.isEmpty ? Theme.text3 : Theme.accent)
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background((account.panes.isEmpty ? Theme.text3 : Theme.accent).opacity(0.14), in: Capsule())
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private func chip(_ account: TaskAccountRules.Account) -> some View {
+        if account.panes.count > 1 {
+            Menu {
+                ForEach(account.panes, id: \.self) { id in
+                    Button(model.paneName(slug, id)) { session.showPane(id) }
+                }
+            } label: {
+                label(account)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        } else if let id = account.panes.first {
+            Button { session.showPane(id) } label: { label(account) }
+                .buttonStyle(.plain)
+        } else {
+            // Pinned, and no tab runs it right now.
+            label(account)
+        }
+    }
+}
+
+/// A task's account mode (sidebar context menu → 帳號, right-click on the
+/// header's account chips): automatic — every account its open AI
+/// conversations run — or a list picked by hand that stays until 恢復自動.
+struct TaskAccountModeMenuItems: View {
+    let pinned: Bool
+    let onAuto: () -> Void
+    /// 固定顯示…: the picker sheet.
+    let onPin: () -> Void
+
+    var body: some View {
+        Button(action: onAuto) {
+            if pinned { Text("自動（跟著分頁）") } else { Label("自動（跟著分頁）", systemImage: "checkmark") }
+        }
+        Button(action: onPin) {
+            if pinned { Label("固定顯示…", systemImage: "checkmark") } else { Text("固定顯示…") }
+        }
+        Divider()
+        Button("恢復自動", action: onAuto)
+            .disabled(!pinned)
+    }
+}
+
+/// 固定顯示…: James picks the accounts a task shows; they stay until 恢復自動.
+/// Starts from what the task shows now; 「正在跑」 marks the accounts its
+/// terminals actually run.
+struct TaskAccountPinSheet: View {
     let model: AppModel
     let slug: String
-    // Read at init, not in `body`: with only `model` and `slug` as inputs
-    // SwiftUI may keep a stale body, and the checkmark would lag the pick.
-    let chosen: String?
-    let running: Set<String>
+    let onDone: () -> Void
+    private let shown: [String]
+    private let running: Set<String>
+    @State private var picked: Set<String>
 
-    init(model: AppModel, slug: String) {
+    init(model: AppModel, slug: String, onDone: @escaping () -> Void) {
         self.model = model
         self.slug = slug
-        chosen = model.taskTeam(slug)
+        self.onDone = onDone
+        shown = model.taskAccounts(slug).teams
         running = model.runningTeams(slug)
+        _picked = State(initialValue: Set(shown))
+    }
+
+    /// The order the chips will show: what is shown now first, then the
+    /// configured order.
+    private var ordered: [String] {
+        let rest = model.config.teams.map(\.id).filter { !shown.contains($0) }
+        return (shown + rest).filter(picked.contains)
     }
 
     var body: some View {
-        ForEach(model.config.teams) { team in
-            Button {
-                model.setTaskTeam(slug, team.id)
-            } label: {
-                accountMenuLabel(team, chosen: team.id == chosen, running: running.contains(team.id))
+        VStack(alignment: .leading, spacing: 10) {
+            Text("固定顯示的帳號")
+                .font(.headline)
+            Text("勾選這個任務要顯示的 AI 帳號。固定後不再跟著分頁變，直到在右鍵選單選「恢復自動」。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(model.config.teams) { team in
+                    Toggle(isOn: Binding(
+                        get: { picked.contains(team.id) },
+                        set: { on in if on { picked.insert(team.id) } else { picked.remove(team.id) } }
+                    )) {
+                        Text(running.contains(team.id) ? "\(team.label) · 正在跑" : team.label)
+                    }
+                    .toggleStyle(.checkbox)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("取消", action: onDone)
+                    .keyboardShortcut(.cancelAction)
+                Button("固定") {
+                    model.setPinnedTeams(slug, ordered)
+                    onDone()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(picked.isEmpty)
             }
         }
-        if chosen != nil {
-            Divider()
-            Button("清除") { model.setTaskTeam(slug, nil) }
-        }
+        .padding(16)
+        .frame(width: 320)
     }
 }
 
@@ -1147,25 +1289,10 @@ struct TaskDetailView: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                // Which Claude account the task uses — set by hand, never
-                // guessed (see AppModel.taskTeam). Always shown so a
-                // shell-only task can be given one too; dim when unset.
-                let team = model.taskTeam(slug)
-                let tint = team == nil ? Theme.text3 : Theme.accent
-                Menu {
-                    TaskAccountMenuItems(model: model, slug: slug)
-                } label: {
-                    Text(team ?? "設定帳號")
-                        .font(Theme.Fonts.mono(10, .medium))
-                        .foregroundStyle(tint)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(tint.opacity(0.14), in: Capsule())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("這個任務用的 Claude 帳號：自己設定，系統不會自動改。選單裡標「正在跑」的，是終端裡實際開著的帳號。")
+                // Every AI account the task's open conversations run, one
+                // chip each in tab order (×N), or the list pinned by hand —
+                // see AppModel.taskAccounts.
+                TaskAccountChips(slug: slug)
                 // Where the task sits right now, and any service still running
                 // in one of its panes — the two things a glance at the header
                 // should answer without looking at the sidebar.

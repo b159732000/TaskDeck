@@ -914,10 +914,16 @@ final class AppModel: ObservableObject {
                            runningTeamsByTask: runningTeamsByTask) != shown {
             objectWillChange.send()
         }
+        // A task's accounts move only when an AI CLI opens or closes in a
+        // pane, or one runs another account.
+        let aiBefore = Set(paneActivity.filter { $0.value.kind == .ai }.keys)
+        let aiAfter = Set(panes.filter { $0.value.kind == .ai }.keys)
+        let accountsMoved = aiBefore != aiAfter || runningTeamBySpec != runningTeams
         paneActivity = panes
         servicesByTask = services
         runningTeamBySpec = runningTeams
         self.runningTeamsByTask = runningTeamsByTask
+        if accountsMoved { refreshTaskAccounts() }
     }
 
     private func sampleActivity() {
@@ -1023,14 +1029,17 @@ final class AppModel: ObservableObject {
         } + [PaneLabelChoice(id: "", title: "不標明", checked: label == nil, running: false)]
     }
 
-    /// For the snapshot sidecar: per active task, the account set by hand
-    /// ("" = unset) and the ones its terminals are running.
+    /// For the snapshot sidecar: per active task, the account chips it shows
+    /// (`TaskAccountRules`), whether they are pinned, and the accounts its
+    /// terminals are running.
     func accountSnapshot() -> [String: [String: Any]] {
         var out: [String: [String: Any]] = [:]
         for t in tasks where t.status == "active" {
+            let shown = taskAccounts(t.id)
             let running = runningTeams(t.id).sorted()
-            guard taskTeam(t.id) != nil || !running.isEmpty else { continue }
-            out[t.id] = ["set": taskTeam(t.id) ?? "", "running": running]
+            guard !shown.accounts.isEmpty || shown.pinned || !running.isEmpty else { continue }
+            out[t.id] = ["shown": shown.accounts.map(TaskAccountRules.chip),
+                         "pinned": shown.pinned, "running": running]
         }
         return out
     }
@@ -1323,7 +1332,6 @@ final class AppModel: ObservableObject {
         let group: SidebarGroup
         let attention: (permission: Bool, since: Date)?
         let live: LiveState            // the 長期運行 row badge (liveState)
-        let team: String?              // the account set by hand (taskTeam)
         let background: BackgroundSummary? // what held sessions wait on (row chips)
         let unseenBackground: Bool     // a held stop's output not yet seen (新輸出)
         let lastActivity: Date?        // for silence(); cached so the sidebar sort
@@ -1370,12 +1378,12 @@ final class AppModel: ObservableObject {
             cache[t.id] = Derived(group: group,
                                   attention: GroupingRules.attention(taskSignals),
                                   live: GroupingRules.liveState(taskSignals, now: now),
-                                  team: primaryTeam(t.id),
                                   background: background,
                                   unseenBackground: GroupingRules.unseenBackgroundOutput(taskSignals),
                                   lastActivity: lastActivity)
         }
         refreshPaneLive(now: now)
+        refreshTaskAccounts()
         reconcilePriorityAlerts(current: cache, allowTriggers: allowPriorityAlertTriggers)
         guard !Self.derivedCachesEqual(derivedCache, cache) else { return false }
         objectWillChange.send()
@@ -1455,7 +1463,6 @@ final class AppModel: ObservableObject {
             guard let b = rhs[slug],
                   a.group == b.group,
                   a.live == b.live,
-                  a.team == b.team,
                   a.background == b.background,
                   a.unseenBackground == b.unseenBackground,
                   a.lastActivity == b.lastActivity,
@@ -1465,40 +1472,94 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    /// The task's account from machine state; in-memory for the open task,
-    /// else read off disk (only here, off the render path).
-    private func primaryTeam(_ slug: String) -> String? {
-        (sessions[slug]?.machine
+    /// The task's machine state; in-memory for an open task, else read off
+    /// disk (only off the render path).
+    private func machineState(_ slug: String) -> TaskMachineState {
+        sessions[slug]?.machine
             ?? diskTaskSources[slug]?.machine
-            ?? store.cachedMachineState(slug)).primaryTeam
+            ?? store.cachedMachineState(slug)
     }
 
-    /// Which Claude account the task uses, as set by hand — the sidebar and
-    /// header chips. Seeded once from the first AI pane's team, never
-    /// inferred: the old chip fell back to a guess from session files and
-    /// hook signals, and both went wrong whenever a claude was started by
-    /// hand in a shell pane or a task switched accounts (2026-11-04: 7 tasks
-    /// showed an account none of their terminals ran), so James asked for it
-    /// to be manual. What the terminals really run is only a hint in the
-    /// menus (`runningTeams`).
-    func taskTeam(_ slug: String) -> String? { derivedCache[slug]?.team }
+    /// The AI accounts each task shows — the sidebar chip, the header chips,
+    /// a lane's 「N 帳號」 (`TaskAccountRules`, James 2026-12-03): every account
+    /// its open AI conversations run, in tab order, or the list pinned by
+    /// hand. It used to be one account set by hand (`primaryTeam`, now unread)
+    /// after a guess from session files and hook signals went wrong on
+    /// 2026-11-04 (7 tasks showed an account none of their terminals ran);
+    /// this reads only the process fact the activity sampler takes every 2 s
+    /// — an AI CLI open in the pane, and its CLAUDE_CONFIG_DIR — plus each
+    /// tab's own label. Recomputed off the render path and published only when
+    /// something shown changed. Absent = nothing to show.
+    private struct AccountsEntry: Equatable {
+        let display: TaskAccountRules.Display
+        /// The chips' tooltip (accounts and the tabs running them), built
+        /// here so a row's render touches no machine state.
+        let help: String
+    }
+    private var accountsCache: [String: AccountsEntry] = [:]
+    private var accountsRefreshQueued = false
 
-    func setTaskTeam(_ slug: String, _ team: String?) {
+    func taskAccounts(_ slug: String) -> TaskAccountRules.Display {
+        accountsCache[slug]?.display ?? .empty
+    }
+
+    func taskAccountsHelp(_ slug: String) -> String {
+        accountsCache[slug]?.help ?? ""
+    }
+
+    private func refreshTaskAccounts() {
+        var next: [String: AccountsEntry] = [:]
+        for task in tasks {
+            let machine = machineState(task.id)
+            let display = TaskAccountRules.display(
+                machine,
+                aiOpen: { [paneActivity] in paneActivity[$0]?.kind == .ai },
+                running: { [runningTeamBySpec] in runningTeamBySpec[$0] })
+            guard display != .empty else { continue }
+            let names = Dictionary(machine.panes.map { ($0.id, PaneLabelRules.displayTitle($0)) },
+                                   uniquingKeysWith: { first, _ in first })
+            next[task.id] = AccountsEntry(display: display,
+                                          help: TaskAccountRules.help(display) { names[$0] ?? "?" })
+        }
+        guard next != accountsCache else { return }
+        objectWillChange.send()
+        accountsCache = next
+    }
+
+    /// A label, a pane, the layout or the pin changed in an open task: look
+    /// again after this update (never publish from inside one).
+    func scheduleTaskAccountsRefresh() {
+        guard !accountsRefreshQueued else { return }
+        accountsRefreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            accountsRefreshQueued = false
+            refreshTaskAccounts()
+        }
+    }
+
+    /// 固定顯示 (`teams`, in order) or back to automatic (nil).
+    func setPinnedTeams(_ slug: String, _ teams: [String]?) {
         if let session = sessions[slug] {
-            session.machine.primaryTeam = team
+            session.machine.pinnedTeams = teams
             session.flushMachine()
         } else {
             // A sidebar pick for a closed task: no TaskSession (creating one
             // would auto-start its panes), so write the machine state and the
             // cached source the derived values read.
             var machine = store.machineState(slug)
-            machine.primaryTeam = team
+            machine.pinnedTeams = teams
             store.saveMachineState(slug, machine)
             if let source = diskTaskSources[slug] {
                 diskTaskSources[slug] = TaskAISource(text: source.text, machine: machine)
             }
         }
-        refreshDerived()
+        refreshTaskAccounts()
+    }
+
+    /// A pane's name as its tab shows it, for the account tooltips and menus.
+    func paneName(_ slug: String, _ specID: String) -> String {
+        machineState(slug).panes.first { $0.id == specID }.map(PaneLabelRules.displayTitle) ?? "?"
     }
 
     /// What the task's held sessions — stops that left sub-agents, background
@@ -2167,6 +2228,11 @@ final class TaskSession: ObservableObject {
         didSet {
             scheduleMachineSave()
             tabsMenu.sync(machine)
+            // A label, a pane, the layout or the pin can move the task's
+            // account chips; a note or the tab on show cannot.
+            if TaskAccountRules.inputs(oldValue) != TaskAccountRules.inputs(machine) {
+                app.scheduleTaskAccountsRefresh()
+            }
         }
     }
 
@@ -2392,9 +2458,8 @@ final class TaskSession: ObservableObject {
             // line (`.added`), never a switch back.
             noteText = TaskStore.recordSession(noteText, team: team.id, sid: sid).text
         }
-        // The pick for the task's first AI pane seeds its account; after that
-        // only a hand pick (sidebar / header chip) changes it.
-        if machine.primaryTeam == nil { app.setTaskTeam(slug, team.id) }
+        // The task's account chips follow the pane by themselves once its AI
+        // CLI is up (TaskAccountRules); nothing to seed.
         add(spec, side: side)
     }
 
@@ -2658,6 +2723,18 @@ final class TaskSession: ObservableObject {
         let next = PaneLabelRules.storedLabel(picking: team, for: machine.panes[i])
         guard next != machine.panes[i].teamLabel else { return }
         machine.panes[i].teamLabel = next
+    }
+
+    /// A header account chip: bring that pane up — its tab in tab mode, else
+    /// the pane itself (split mode, a side pane) with the keyboard.
+    func showPane(_ specID: String) {
+        guard spec(specID) != nil else { return }
+        if isTabMode, tabOrder.contains(specID) {
+            selectTab(specID)
+            return
+        }
+        focus(.terminal, spec: specID)
+        requestTerminalFocus(specID)
     }
 
     /// Return or Esc in a rename field: the keyboard goes back to a terminal

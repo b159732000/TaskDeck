@@ -142,11 +142,20 @@ instead of `.system(size:)` and literal colours in new UI.
     task auto-archives after 30d of silence (`autoArchiveSweep`).
   Concurrent-edit safety: if an external (Obsidian) edit raced an in-app
   save, the external version is preserved under `<tasksDir>/conflicts/`.
-- Which Claude account a task uses (sidebar / header chip, machine state
-  `primaryTeam`) is set by hand — James asked for that after the inferred
-  one kept being wrong. Seeded from the first AI pane, never inferred again.
-  The account menus' 「正在跑」 is the one process fact used: each AI CLI's
-  CLAUDE_CONFIG_DIR (`AccountRules`), read with its argv.
+- A task shows every AI account it is running (James 2026-12-03;
+  `TaskAccountRules`, `AppModel.taskAccounts`): one header chip per account
+  in tab order (×N; a click shows that tab, ×N offers a menu of them), one
+  「eng·ext2·claude」 chip in the sidebar row (tail-cut, gives way first), and
+  the lane header's 「N 帳號」 counts the same lists. A tab counts only while
+  an AI CLI is open in it — the activity sampler's process fact, never
+  session files or hook signals (the 2026-11-04 guess built on those showed
+  accounts no terminal ran) — and its account is its own label (an explicit
+  不標明 leaves it out), else an AI pane's team, else its CLI's
+  CLAUDE_CONFIG_DIR (`AccountRules`); unknown is left out. Right-click →
+  固定顯示… pins a list by hand (`TaskMachineState.pinnedTeams`, a small pin)
+  until 恢復自動. Every task starts automatic: the old hand-set
+  `primaryTeam` is kept in the file but no longer read or seeded; nothing
+  else read it (a new terminal's account is picked in the 新終端 menu).
 - The sidebar lane 長期運行 (frontmatter `group: longrun`) holds tasks whose
   agents run for hours (sub-agents, loops); James moves tasks in and out by
   hand. It is sticky: no AI signal moves a task in or out, and it never
