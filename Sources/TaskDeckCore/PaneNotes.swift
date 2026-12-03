@@ -78,6 +78,83 @@ public enum PaneNoteRules {
         return cut + "…"
     }
 
+    /// The time watermark on a pane's note (James 2026-12-03: 「每個 tab 的備注…
+    /// 也一樣要自動加時間水印，就和整個任務的備注一樣」) — the status line's smart
+    /// stamp, line by line, applied only when the note is committed (see
+    /// `PaneNoteCommits`). Every non-blank line that is new, or changed since
+    /// `previous` (the last committed text), gets `TaskStore.statusStamp()` and
+    /// a space in front of its text — unless it already begins with a stamp
+    /// (`TaskStore.statusHasStamp`: one typed by hand, or an earlier one on a
+    /// line edited after it; kept as typed, like the status line's). The stamp
+    /// goes after indentation and a Markdown list, task-box, quote or heading
+    /// marker, so a list stays a list. Left alone: unchanged lines (the same
+    /// text, ignoring surrounding whitespace, counted per occurrence — moving a
+    /// line or re-indenting it is no change), blank lines, `---` / `***` rules,
+    /// code fences and everything inside them.
+    public static func stamped(_ text: String, previous: String?, now: Date = Date()) -> String {
+        var unchanged: [String: Int] = [:]
+        for line in (previous ?? "").components(separatedBy: "\n") {
+            let key = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty { unchanged[key, default: 0] += 1 }
+        }
+        let stamp = TaskStore.statusStamp(now)
+        var inFence = false
+        return text.components(separatedBy: "\n").map { line -> String in
+            let key = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.hasPrefix("```") || key.hasPrefix("~~~") {
+                inFence.toggle()
+                return line
+            }
+            guard !inFence, !key.isEmpty else { return line }
+            if let count = unchanged[key], count > 0 {
+                unchanged[key] = count - 1
+                return line
+            }
+            if key.range(of: #"^([-*_=])(\s*\1){2,}$"#, options: .regularExpression) != nil { return line }
+            let (marker, body) = splitMarker(line)
+            guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !TaskStore.statusHasStamp(body) else { return line }
+            return marker + stamp + " " + body
+        }.joined(separator: "\n")
+    }
+
+    /// A line's indentation plus any Markdown list (`- ` `* ` `+ ` `1. ` `1) `,
+    /// with a `[ ]` / `[x]` box), quote (`> `) or heading (`## `) marker, and
+    /// the text after it.
+    static func splitMarker(_ line: String) -> (marker: String, body: String) {
+        let pattern = #"^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|>[ \t]*|#{1,6}[ \t]+)?"#
+        guard let range = line.range(of: pattern, options: .regularExpression) else { return ("", line) }
+        return (String(line[range]), String(line[range.upperBound...]))
+    }
+
+    /// Where a caret at UTF-16 `offset` in `old` belongs in `new`, when `new`
+    /// is `old` with text inserted inside lines and no line added or removed —
+    /// a commit's stamps: on the same line, before the same character. nil =
+    /// any other change (the editor keeps its own rule for those).
+    public static func insertionOffset(_ offset: Int, from old: String, to new: String) -> Int? {
+        let oldLines = old.components(separatedBy: "\n")
+        let newLines = new.components(separatedBy: "\n")
+        guard oldLines.count == newLines.count, offset >= 0 else { return nil }
+        var oldStart = 0
+        var newStart = 0
+        for (o, n) in zip(oldLines, newLines) {
+            let a = o as NSString
+            let b = n as NSString
+            guard b.length >= a.length else { return nil }
+            let inserted = b.length - a.length
+            var common = 0
+            while common < a.length, a.character(at: common) == b.character(at: common) { common += 1 }
+            guard a.substring(from: common) == b.substring(from: common + inserted) else { return nil }
+            if offset <= oldStart + a.length {
+                let column = offset - oldStart
+                return newStart + (column < common ? column : column + inserted)
+            }
+            oldStart += a.length + 1
+            newStart += b.length + 1
+        }
+        return nil
+    }
+
     /// The one switch for every tab's note line: a GUI preference in
     /// UserDefaults like the others, on until switched off.
     public static let previewsKey = "tabNotePreviews"
@@ -106,5 +183,34 @@ public enum PaneNoteRules {
         }
         if let focused, tabs.contains(focused) { return focused }
         return tabs.first ?? sidePanes.first
+    }
+}
+
+/// What each pane's note said when it was last committed — what "new or
+/// changed" is measured against when a commit stamps it
+/// (`PaneNoteRules.stamped`). It starts as the notes were loaded, so a note
+/// nobody edits is never stamped after the fact. A commit happens when the
+/// note editor lets go of the keyboard, the notes column turns to another
+/// pane, the window stops being key or the app quits — never while typing,
+/// whose per-keystroke writes (`PaneNoteRules.stored`) stay as typed.
+public struct PaneNoteCommits: Sendable {
+    private var committed: [String: String] = [:]
+
+    public init(panes: [PaneSpec]) {
+        for pane in panes {
+            if let note = pane.note { committed[pane.id] = note }
+        }
+    }
+
+    /// Commit pane `id`'s note as it stands now: the stamped text to store,
+    /// or nil when nothing needs writing (no edit since the last commit, or
+    /// nothing to stamp). Either way it becomes the baseline.
+    public mutating func commit(_ id: String, note: String?, now: Date = Date()) -> String? {
+        let current = note ?? ""
+        let before = committed[id] ?? ""
+        guard current != before else { return nil }
+        let stamped = PaneNoteRules.stamped(current, previous: before, now: now)
+        committed[id] = stamped.isEmpty ? nil : stamped
+        return stamped == current ? nil : stamped
     }
 }

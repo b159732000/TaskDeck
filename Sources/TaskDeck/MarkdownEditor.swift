@@ -6,11 +6,14 @@
 // selection strips the marks.
 import AppKit
 import SwiftUI
+import TaskDeckCore
 
 struct MarkdownNotesEditor: NSViewRepresentable {
     @Binding var text: String
     var fontSize: CGFloat
     var onFocus: () -> Void
+    /// The editor let go of the keyboard (a pane's note commits then).
+    var onEndEditing: (() -> Void)? = nil
     /// Space around the text (a pane's note uses a tighter one).
     var inset = NSSize(width: 8, height: 6)
     /// A pending "take the keyboard" request (a pane's 編輯備註…): each serial
@@ -140,6 +143,15 @@ struct MarkdownNotesEditor: NSViewRepresentable {
             tv.setSelectedRange(NSRange(location: min(selection.location, new.length), length: 0))
             return
         }
+        // Text only inserted inside lines (a pane note's commit stamps): the
+        // caret stays before the same character, wherever the insertions sit.
+        let before = old as String
+        if let start = PaneNoteRules.insertionOffset(selection.location, from: before, to: text),
+           let end = PaneNoteRules.insertionOffset(selection.upperBound, from: before, to: text),
+           end >= start, end <= new.length {
+            tv.setSelectedRange(NSRange(location: start, length: end - start))
+            return
+        }
         // Keep the user's place: a selection before the change stays, one
         // after it moves with it, one overlapping it collapses to its end.
         var kept = selection
@@ -220,6 +232,13 @@ struct MarkdownNotesEditor: NSViewRepresentable {
                 tv.scrollRangeToVisible(end)
             }
         }
+        /// After this turn: the editor may be letting go of the keyboard
+        /// because SwiftUI is tearing it down mid-update.
+        func textDidEndEditing(_ notification: Notification) {
+            guard let action = parent.onEndEditing else { return }
+            DispatchQueue.main.async { action() }
+        }
+
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
             // Mid-composition the storage contains uncommitted 注音 — keep it

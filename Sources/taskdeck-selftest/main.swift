@@ -2671,6 +2671,64 @@ check("task accounts: a note or the tab on show is no change to look at; a label
       && TaskAccountRules.inputs({ var m = acctMachine; m.panes[3].customTitle = "新名字"; return m }())
           != TaskAccountRules.inputs(acctMachine))
 
+// MARK: a pane note's time stamps — at commit, on lines new or changed since
+
+let stampAt = Date(timeIntervalSince1970: 1796283000)
+let stampNow = TaskStore.statusStamp(stampAt)
+check("note stamp: a new note — every non-blank line gets one, blank lines stay blank",
+      PaneNoteRules.stamped("跑 yarn dev\n\n等 CI", previous: nil, now: stampAt)
+          == "\(stampNow) 跑 yarn dev\n\n\(stampNow) 等 CI")
+check("note stamp: only the line added; an unchanged line is never stamped after the fact",
+      PaneNoteRules.stamped("舊的一行\n新的一行", previous: "舊的一行", now: stampAt)
+          == "舊的一行\n\(stampNow) 新的一行")
+check("note stamp: a changed line gets one; an unchanged stamped line keeps its own",
+      PaneNoteRules.stamped("2612011649 做到 PR review\n等 CI 綠", previous: "2612011649 做到 PR review\n等 CI",
+                            now: stampAt) == "2612011649 做到 PR review\n\(stampNow) 等 CI 綠")
+check("note stamp: a stamp typed by hand stays as typed",
+      PaneNoteRules.stamped("2612011200 早上跟 Xudong 對過", previous: "", now: stampAt)
+          == "2612011200 早上跟 Xudong 對過")
+check("note stamp: an edited line still led by its old stamp keeps it, as the status line does",
+      PaneNoteRules.stamped("2612011649 做到 PR review，等 CI", previous: "2612011649 做到 PR review",
+                            now: stampAt) == "2612011649 做到 PR review，等 CI")
+check("note stamp: re-indenting, trailing spaces or moving a line is no change",
+      PaneNoteRules.stamped("  第二\n第一  ", previous: "第一\n第二", now: stampAt) == "  第二\n第一  ")
+check("note stamp: list, task-box, quote and heading markers stay in front",
+      PaneNoteRules.stamped("- 做到 PR\n  1. 第一步\n- [ ] 待辦\n> 引用\n## 下一步", previous: nil, now: stampAt)
+          == "- \(stampNow) 做到 PR\n  1. \(stampNow) 第一步\n- [ ] \(stampNow) 待辦\n> \(stampNow) 引用\n## \(stampNow) 下一步")
+check("note stamp: rules, code fences and what is inside them are left alone",
+      PaneNoteRules.stamped("---\n```\nyarn dev\n```\n完成", previous: nil, now: stampAt)
+          == "---\n```\nyarn dev\n```\n\(stampNow) 完成")
+check("note stamp: a line repeated is new the second time",
+      PaneNoteRules.stamped("OK\nOK", previous: "OK", now: stampAt) == "OK\n\(stampNow) OK")
+check("note stamp: an empty bullet or a whitespace line gets none",
+      PaneNoteRules.stamped("- \n   \n", previous: nil, now: stampAt) == "- \n   \n")
+
+var noteLedger = PaneNoteCommits(panes: [PaneSpec(id: "P", title: "shell", kind: "shell", note: "舊的一行")])
+let noteTyped = PaneNoteRules.stored("舊的一行\n新的一行")
+check("note stamp: typing (the per-keystroke write) stores the text as typed — no stamp before a commit",
+      noteTyped == "舊的一行\n新的一行")
+let noteCommitted = noteLedger.commit("P", note: noteTyped, now: stampAt)
+check("note stamp: a commit stamps only what was typed since the note was loaded",
+      noteCommitted == "舊的一行\n\(stampNow) 新的一行")
+check("note stamp: committing again without an edit writes nothing",
+      noteLedger.commit("P", note: noteCommitted, now: stampAt.addingTimeInterval(600)) == nil)
+check("note stamp: a loaded note nobody edits is never stamped; a new pane's first lines are",
+      { var ledger = PaneNoteCommits(panes: [PaneSpec(id: "Q", title: "shell", kind: "shell", note: "沒動過")])
+        return ledger.commit("Q", note: "沒動過", now: stampAt) == nil
+            && ledger.commit("R", note: "第一行", now: stampAt) == "\(stampNow) 第一行" }())
+check("note stamp: clearing a note commits to nothing",
+      noteLedger.commit("P", note: nil, now: stampAt) == nil)
+let caretBefore = "第一\n新的一行"
+let caretAfter = "第一\n\(stampNow) 新的一行"
+let caretShift = (stampNow as NSString).length + 1
+check("note stamp: the caret stays before the same character when the stamps go in",
+      PaneNoteRules.insertionOffset(5, from: caretBefore, to: caretAfter) == 5 + caretShift
+      && PaneNoteRules.insertionOffset(1, from: caretBefore, to: caretAfter) == 1
+      && PaneNoteRules.insertionOffset(7, from: caretBefore, to: caretAfter) == (caretAfter as NSString).length)
+check("note stamp: any other change leaves the caret to the editor's own rule",
+      PaneNoteRules.insertionOffset(0, from: "a\nb", to: "a") == nil
+      && PaneNoteRules.insertionOffset(1, from: "abc", to: "ac") == nil)
+
 // MARK: claude-aigw — James's personal gateway budget, a team in config only
 
 let aigwTeams = [

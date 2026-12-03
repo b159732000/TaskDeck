@@ -1727,7 +1727,8 @@ struct NotesColumn: View {
                     focusSerial: session.paneNoteFocusRequest.flatMap {
                         $0.specID == notePane.id && $0.expires > Date() ? $0.serial : nil
                     },
-                    onFocus: { session.focus(.notes) })
+                    onFocus: { session.focus(.notes) },
+                    onCommit: { session.commitPaneNotes() })
                     .frame(height: noteSectionHeight)
             }
 

@@ -256,6 +256,17 @@ final class AppModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in self?.refreshPaneLive() }
         }
+        // Leaving a window commits its pane notes (their time stamps): the
+        // note editor keeps the keyboard in a window that is not key, so its
+        // own end-of-editing never comes.
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                for session in self.sessions.values { session.commitPaneNotes() }
+            }
+        }
     }
 
     /// Re-read every open task's note from disk (picks up Obsidian/vault-sync
@@ -2255,6 +2266,23 @@ final class TaskSession: ObservableObject {
         if next != paneNoteLines { paneNoteLines = next }
     }
 
+    /// What each pane's note said at its last commit (`PaneNoteCommits`).
+    private var noteCommits = PaneNoteCommits(panes: [])
+
+    /// Stamp what changed in the pane notes since their last commit (the
+    /// status line's smart stamp, line by line: `PaneNoteRules.stamped`). Runs
+    /// when the note editor lets go of the keyboard, the notes column turns to
+    /// another pane, a window stops being key, and on quit — never while
+    /// typing, so the caret never moves under the user's fingers.
+    func commitPaneNotes(now: Date = Date()) {
+        guard !deleted else { return }
+        for index in machine.panes.indices {
+            let spec = machine.panes[index]
+            guard let stamped = noteCommits.commit(spec.id, note: spec.note, now: now) else { continue }
+            machine.panes[index].note = PaneNoteRules.stored(stamped)
+        }
+    }
+
     @Published var focusedSpecID: String?
 
     /// Which zone owns the "active" border: a terminal pane or the notes
@@ -2299,6 +2327,7 @@ final class TaskSession: ObservableObject {
         noteText = loaded
         baseText = loaded
         machine = app.store.machineState(slug)
+        noteCommits = PaneNoteCommits(panes: machine.panes)
         tabsMenu.session = self
         tabsMenu.sync(machine)
         refreshPaneNoteLines()
@@ -2429,6 +2458,7 @@ final class TaskSession: ObservableObject {
     }
 
     func flushAll() {
+        commitPaneNotes() // quit / rename / delete: stamp what is uncommitted first
         flushNote()
         flushMachine()
         app.paneNoteExporter.flush(self)

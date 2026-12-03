@@ -271,6 +271,19 @@ instead of `.system(size:)` and literal colours in new UI.
   first in a narrow pane. The lines come from `TaskSession.paneNoteLines`,
   refreshed on the machine-state save (0.5 s after the last keystroke) and
   published only when one changed — nothing flattens a note while rendering.
+  Time stamps (James 2026-12-03, like the status line's): when a pane note
+  is committed — its editor lets go of the keyboard, the column turns to
+  another pane or goes away, a window resigns key, the app quits; never on
+  the 0.5 s save while typing — every non-blank line new or changed since
+  the last commit gets `statusStamp()` + " " after its indent / list / quote
+  / heading marker, unless it already begins with a stamp
+  (`statusHasStamp`: typed by hand, or an earlier one on a line edited
+  after it — kept, as the status line keeps its own). Unchanged, moved or
+  re-indented lines, blank lines, rules and fenced code are left alone; the
+  baseline is the note as loaded (`PaneNoteCommits`), so nothing is stamped
+  after the fact. The stored note, the tab line and the vault copy all carry
+  the stamps; the editor keeps the caret on its character across them
+  (`PaneNoteRules.insertionOffset`).
 - Pane notes also go to the vault as a read-only copy (James 2026-12-03: a
   git backup, readable in Obsidian elsewhere): one file per task with notes,
   `<tasksDir>/分頁備註/<slug> · 分頁備註.md` (`PaneNoteExport`; the scan and

@@ -91,6 +91,9 @@ struct PaneNoteSection: View {
     /// keyboard.
     let focusSerial: UInt64?
     let onFocus: () -> Void
+    /// Commit the pane notes (their time stamps): the editor let go of the
+    /// keyboard, the column turned to another pane, or the section went away.
+    var onCommit: () -> Void = {}
 
     private var title: String { isTab ? "分頁備註" : "終端備註" }
     private var noun: String { isTab ? "分頁" : "終端" }
@@ -103,6 +106,7 @@ struct PaneNoteSection: View {
                 // from the first 注音 symbol of a composition.
                 MarkdownNotesEditor(text: Binding(get: { text }, set: onEdit),
                                     fontSize: fontSize, onFocus: onFocus,
+                                    onEndEditing: onCommit,
                                     inset: PaneNoteLayout.inset, focusSerial: focusSerial,
                                     placeholder: "這個\(noun)在做什麼…")
                     .id(paneID)
@@ -116,6 +120,10 @@ struct PaneNoteSection: View {
         .onChange(of: focusSerial, initial: true) { _, serial in
             if serial != nil, !expanded { expanded = true }
         }
+        // Another tab or pane on show, or the task gone from screen: the note
+        // being left commits (after this update — it writes the model).
+        .onChange(of: paneID) { _, _ in DispatchQueue.main.async { onCommit() } }
+        .onDisappear { DispatchQueue.main.async { onCommit() } }
     }
 
     private var row: some View {
