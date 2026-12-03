@@ -50,6 +50,8 @@ private struct SidebarSearchCommands: Commands {
 /// rebuilds the menu bar.
 private struct TerminalTabCommands: Commands {
     @FocusedObject private var tabs: TerminalTabsMenuState?
+    /// Every tab's note as a second line (the strip's own switch too).
+    @AppStorage(PaneNoteRules.previewsKey) private var noteLines = PaneNoteRules.previewsDefault
 
     private var tabMode: Bool { tabs?.isTabMode == true }
 
@@ -60,6 +62,7 @@ private struct TerminalTabCommands: Commands {
                 set: { tabs?.session?.setTabMode($0) }
             ))
             .disabled(tabs == nil)
+            Toggle("顯示分頁備註", isOn: $noteLines)
             Divider()
             Button("下一個分頁") { tabs?.session?.stepTab(1) }
                 .keyboardShortcut("]", modifiers: [.command, .shift])

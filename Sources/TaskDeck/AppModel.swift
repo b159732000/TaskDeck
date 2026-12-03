@@ -2161,6 +2161,21 @@ final class TaskSession: ObservableObject {
     /// so the menu bar rebuilds only when those change.
     let tabsMenu = TerminalTabsMenuState()
 
+    /// Each pane's note as the one line its tab (or split-mode header) shows,
+    /// `PaneNoteRules.line`: spec id → line, absent = no note. Refreshed when
+    /// the machine state saves — 0.5 s after the last keystroke, the save's
+    /// own beat — so the strip follows an edit as the save does, publishes
+    /// only when a line changed, and never flattens a note while rendering.
+    @Published private(set) var paneNoteLines: [String: String] = [:]
+
+    private func refreshPaneNoteLines() {
+        var next: [String: String] = [:]
+        for spec in machine.panes {
+            if let line = PaneNoteRules.line(spec.note) { next[spec.id] = line }
+        }
+        if next != paneNoteLines { paneNoteLines = next }
+    }
+
     @Published var focusedSpecID: String?
 
     /// Which zone owns the "active" border: a terminal pane or the notes
@@ -2207,6 +2222,7 @@ final class TaskSession: ObservableObject {
         machine = app.store.machineState(slug)
         tabsMenu.session = self
         tabsMenu.sync(machine)
+        refreshPaneNoteLines()
         autoStartPanes()
     }
 
@@ -2329,6 +2345,7 @@ final class TaskSession: ObservableObject {
         machineTimer = nil
         guard !deleted else { return }
         app.store.saveMachineState(slug, machine)
+        refreshPaneNoteLines()
     }
 
     func flushAll() {

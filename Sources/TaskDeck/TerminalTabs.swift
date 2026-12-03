@@ -39,6 +39,22 @@ struct TerminalTabItem: Identifiable, Equatable {
     /// The start of the pane's own note (`PaneNoteRules.preview`); nil = no
     /// note, no mark.
     var notePreview: String? = nil
+    /// The note as one line under the title (`PaneNoteRules.line`, as of the
+    /// last machine-state save); nil = no note, an empty line.
+    var noteLine: String? = nil
+}
+
+/// A tab's vertical layout: one row, or with note lines on the title row and
+/// the note line under it. Every tab of the strip gets the same height either
+/// way, note or not, so nothing moves when a note gets its first character.
+enum TerminalTabLayout {
+    static let rowHeight: CGFloat = 26
+    static let titleRowHeight: CGFloat = 23
+    static let noteLineHeight: CGFloat = 16
+    static let noteFontSize: CGFloat = 10
+    /// The note line starts under the dot's visible edge: PulseDot is a 7 pt
+    /// dot centred in 17 pt.
+    static let noteInset: CGFloat = 5
 }
 
 /// The strip above the stacked terminals in tab mode. Tabs never close from
@@ -59,6 +75,10 @@ struct TerminalTabStrip: View {
     /// 編輯備註…: show the tab, its note unfolded in the notes column, with the
     /// keyboard there.
     var onEditNote: (String) -> Void = { _ in }
+    /// Every tab carries its note as a second line (`PaneNoteRules.previewsKey`).
+    var showNoteLines = false
+    /// The switch at the strip's end; nil = no switch.
+    var onToggleNoteLines: (() -> Void)? = nil
 
     /// The tab whose name is being edited.
     @State private var renaming: String?
@@ -66,12 +86,22 @@ struct TerminalTabStrip: View {
     private var selectedID: String? { items.first(where: \.selected)?.id }
 
     var body: some View {
+        HStack(spacing: 6) {
+            tabs
+            if let onToggleNoteLines {
+                TabNoteLinesToggle(isOn: showNoteLines, scale: scale, action: onToggleNoteLines)
+            }
+        }
+    }
+
+    private var tabs: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(items) { item in
                         TerminalTabButton(
                             item: item, scale: scale, editing: renaming == item.id,
+                            showNoteLine: showNoteLines,
                             onSelect: { onSelect(item.id) },
                             onBeginRename: { renaming = item.id },
                             onRename: { text, explicit in
@@ -107,6 +137,8 @@ private struct TerminalTabButton: View {
     let item: TerminalTabItem
     let scale: CGFloat
     let editing: Bool
+    /// Note lines on: the tab is two rows tall, note or not.
+    let showNoteLine: Bool
     let onSelect: () -> Void
     let onBeginRename: () -> Void
     let onRename: (String, Bool) -> Void
@@ -155,6 +187,34 @@ private struct TerminalTabButton: View {
     }
 
     private var tab: some View {
+        titleRow
+            .frame(height: (showNoteLine ? TerminalTabLayout.titleRowHeight
+                                         : TerminalTabLayout.rowHeight) * scale)
+            // The note line's height is reserved in every tab while lines are
+            // on, so a note's first character or its last never resizes a
+            // tab. Drawn over that space, it takes the width the title row
+            // gives the tab and cuts its tail there; it never widens the tab.
+            .padding(.bottom, showNoteLine ? TerminalTabLayout.noteLineHeight * scale : 0)
+            .overlay(alignment: .bottomLeading) {
+                if showNoteLine, let line = item.noteLine {
+                    Text(line)
+                        .font(Theme.Fonts.ui(TerminalTabLayout.noteFontSize * scale))
+                        .foregroundStyle(item.selected ? Theme.text2 : Theme.text3)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, TerminalTabLayout.noteInset)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: TerminalTabLayout.noteLineHeight * scale, alignment: .top)
+                }
+            }
+            .padding(.leading, 3)
+            .padding(.trailing, 10)
+            .background(fill, in: shape)
+            .overlay(shape.stroke(stroke, lineWidth: 1))
+            .contentShape(shape)
+    }
+
+    private var titleRow: some View {
         HStack(spacing: 5) {
             PulseDot(pane: item.info, aiOpen: item.aiOpen)
             if item.number <= 9 {
@@ -174,7 +234,9 @@ private struct TerminalTabButton: View {
                     .lineLimit(1)
                     .frame(maxWidth: 200 * scale, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
-                if let note = item.notePreview {
+                // With note lines on, the line says it — and a mark coming
+                // and going would change the tab's width.
+                if !showNoteLine, let note = item.notePreview {
                     PaneNoteMark(preview: note, scale: scale, selected: item.selected)
                 }
             }
@@ -191,12 +253,6 @@ private struct TerminalTabButton: View {
                     .background(badge.tint.opacity(0.14), in: Capsule())
             }
         }
-        .padding(.leading, 3)
-        .padding(.trailing, 10)
-        .frame(height: 26 * scale)
-        .background(fill, in: shape)
-        .overlay(shape.stroke(stroke, lineWidth: 1))
-        .contentShape(shape)
     }
 
     /// The tab on show is the one accent-tinted surface, like a selected
@@ -228,7 +284,11 @@ private struct TerminalTabButton: View {
 
     private var accessibilityText: String {
         var parts = ["\(item.title)，第 \(item.number) 個分頁"]
-        if item.notePreview != nil { parts.append("有備註") }
+        if showNoteLine, let line = item.noteLine {
+            parts.append("備註：\(line)")
+        } else if item.notePreview != nil {
+            parts.append("有備註")
+        }
         if let label = item.label { parts.append("AI 帳號 \(label)") }
         if let badge { parts.append(badge.text) }
         return parts.joined(separator: "，")
@@ -424,6 +484,43 @@ struct TerminalViewModeToggle: View {
 
     private var background: Color {
         if isTabMode { return Theme.accent.opacity(0.14) }
+        return hovering ? Theme.paneHeaderBG : .clear
+    }
+}
+
+/// The strip's own switch for every tab's note line, at its trailing end —
+/// one global setting (`PaneNoteRules.previewsKey`; the 終端 menu has it too).
+/// Lit while the lines are on.
+struct TabNoteLinesToggle: View {
+    let isOn: Bool
+    var scale: CGFloat = 1
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "note.text")
+                .font(.system(size: 10.5 * scale, weight: .medium))
+                .foregroundStyle(isOn ? Theme.accent : Theme.text3)
+                .frame(width: 24 * scale, height: 20 * scale)
+                .background(background, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(isOn ? Theme.accent.opacity(0.45) : Theme.border,
+                                lineWidth: hovering || isOn ? 1 : 0.5)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(isOn
+            ? "分頁備註：顯示中。每個分頁標題下方是它的備註（各行接成一行，太長的截掉；滑過分頁可看較完整的內容）；分割畫面顯示在終端標題列。點一下隱藏全部分頁的備註。"
+            : "分頁備註：已隱藏。點一下在每個分頁標題下方顯示它的備註，不用點進分頁就知道上次做到哪裡。")
+        .accessibilityLabel(isOn ? "隱藏分頁備註" : "顯示分頁備註")
+    }
+
+    private var background: Color {
+        if isOn { return Theme.accent.opacity(0.12) }
         return hovering ? Theme.paneHeaderBG : .clear
     }
 }

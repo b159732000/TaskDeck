@@ -239,6 +239,20 @@ instead of `.system(size:)` and literal colours in new UI.
   later. The empty-note hint is drawn by the text view
   (`MarkdownTextView.placeholder`): marked text (注音 being composed) never
   reaches the binding, so a SwiftUI overlay would sit under it.
+  Note lines (James 2026-12-03, to see where each tab was left without
+  clicking it): while the one global switch is on (UserDefaults
+  `tabNotePreviews`, default on; the switch at the tab strip's end and 終端 →
+  顯示分頁備註), every tab carries its note as a second, dimmer line —
+  `PaneNoteRules.line`: lines trimmed, blanks skipped, joined with 「 · 」,
+  capped at 200 characters — tail-cut to the tab's width (the hover tooltip
+  keeps the fuller note). Every tab is 39 pt tall while lines are on, note or
+  not (26 off), and the line never widens a tab, so a note's first or last
+  character moves nothing; tabs drop the note mark meanwhile. A split-mode
+  pane header (and a side pane's) shows the line in its free space instead:
+  no height of its own, so it never resizes a terminal, and it gives way
+  first in a narrow pane. The lines come from `TaskSession.paneNoteLines`,
+  refreshed on the machine-state save (0.5 s after the last keystroke) and
+  published only when one changed — nothing flattens a note while rendering.
 - The main window's task survives a relaunch (UserDefaults `selectedTask`,
   plus `selectedTaskKey` = its permanent id for a rename in between;
   `LaunchSelectionRules`); it used to be the first active task every time,

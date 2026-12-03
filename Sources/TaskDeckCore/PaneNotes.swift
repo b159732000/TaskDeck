@@ -53,6 +53,44 @@ public enum PaneNoteRules {
         return cut ? text + "…" : text
     }
 
+    /// What joins a note's lines on its one-line preview.
+    public static let lineSeparator = " · "
+
+    /// The line under a tab's title — and in a split-mode pane header —
+    /// while note previews are on (James 2026-12-03: 「tab 下方可不可以顯示備
+    /// 注？…我不用點到該 tab 也可以大概知道我上次對那個 tab 做到哪裡」): the
+    /// note flattened — every line trimmed, blank lines skipped, runs of
+    /// spaces inside a line made one — its lines joined with 「 · 」, and cut
+    /// to `maxCharacters` with "…" so a long note is never laid out whole. The
+    /// view cuts it again, with a tail ellipsis, to the width it has. nil = no
+    /// note worth a line.
+    public static func line(_ note: String?, maxCharacters: Int = 200) -> String? {
+        guard let note, maxCharacters > 0 else { return nil }
+        let lines = note.components(separatedBy: .newlines)
+            .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return nil }
+        let text = lines.joined(separator: lineSeparator)
+        guard text.count > maxCharacters else { return text }
+        var cut = String(text.prefix(maxCharacters))
+        // Never end on a dangling separator before the "…".
+        while let last = cut.last, last.isWhitespace || last == "·" { cut.removeLast() }
+        return cut + "…"
+    }
+
+    /// The one switch for every tab's note line: a GUI preference in
+    /// UserDefaults like the others, on until switched off.
+    public static let previewsKey = "tabNotePreviews"
+    public static let previewsDefault = true
+
+    public static func previewsShown(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: previewsKey) as? Bool ?? previewsDefault
+    }
+
+    public static func setPreviewsShown(_ shown: Bool, _ defaults: UserDefaults) {
+        defaults.set(shown, forKey: previewsKey)
+    }
+
     /// The pane whose note the notes column shows. A side pane (the small
     /// terminals in the notes column, never a tab) when it was the one last
     /// focused, in either mode; otherwise in tab mode the tab on show, and in

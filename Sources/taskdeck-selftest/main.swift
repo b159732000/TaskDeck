@@ -2372,6 +2372,46 @@ check("pane note: a side pane keeps a note too",
       (try? tabsEncoder.encode(noteSidePane)).flatMap { try? JSONDecoder().decode(PaneSpec.self, from: $0) }?
           .note == "tail -f log")
 
+// MARK: a tab's note as one line under its title — and the one switch for all
+
+check("note line: lines trimmed, blank lines skipped, joined with 「 · 」",
+      PaneNoteRules.line("\n  修 viewer 陰影   \n\n第二步：跑 e2e\n") == "修 viewer 陰影 · 第二步：跑 e2e")
+check("note line: runs of spaces and tabs inside a line become one space",
+      PaneNoteRules.line("跑  yarn\tdev （port 3001）") == "跑 yarn dev （port 3001）")
+check("note line: none for a missing, empty or blank note",
+      PaneNoteRules.line(nil) == nil && PaneNoteRules.line("") == nil
+      && PaneNoteRules.line(" \n\t\n ") == nil)
+check("note line: a one-line note shows as typed",
+      PaneNoteRules.line("等 ai 用量重置審核 all in 計劃書") == "等 ai 用量重置審核 all in 計劃書")
+check("note line: CRLF and Unicode line separators split lines too",
+      PaneNoteRules.line("a\r\nb\u{2028}c") == "a · b · c")
+let lineLong = String(repeating: "字", count: 250)
+check("note line: past 200 characters (CJK counts one each) it is cut with …",
+      PaneNoteRules.line(lineLong) == String(repeating: "字", count: 200) + "…"
+      && PaneNoteRules.line(String(repeating: "字", count: 200)) == String(repeating: "字", count: 200))
+check("note line: a cut never ends on a dangling separator",
+      PaneNoteRules.line("一二三\n四五六", maxCharacters: 5) == "一二三…"
+      && PaneNoteRules.line("一二三\n四五六", maxCharacters: 4) == "一二三…")
+check("note line: a cut never splits an emoji or a combining mark",
+      PaneNoteRules.line("🚀👩‍💻e\u{301}", maxCharacters: 2) == "🚀👩‍💻…")
+
+let linesSuite = "app.taskdeck.selftest"
+UserDefaults.standard.removePersistentDomain(forName: linesSuite)
+if let prefs = UserDefaults(suiteName: linesSuite) {
+    check("note lines switch: on by default (nothing stored yet), under the GUI's key",
+          PaneNoteRules.previewsDefault && PaneNoteRules.previewsShown(prefs)
+          && PaneNoteRules.previewsKey == "tabNotePreviews")
+    PaneNoteRules.setPreviewsShown(false, prefs)
+    let nextLaunch = UserDefaults(suiteName: linesSuite)
+    check("note lines switch: switched off, it is stored and read back off",
+          prefs.object(forKey: PaneNoteRules.previewsKey) as? Bool == false
+          && nextLaunch.map { !PaneNoteRules.previewsShown($0) } == true)
+    PaneNoteRules.setPreviewsShown(true, prefs)
+    check("note lines switch: switched on again, on",
+          nextLaunch.map(PaneNoteRules.previewsShown) == true)
+    UserDefaults.standard.removePersistentDomain(forName: linesSuite)
+}
+
 // MARK: the window a tab is on show in — told by its role, not its autosave name
 
 let swiftUIName = "SwiftUI.WindowGroup<SwiftUI.ModifiedContent<TaskDeck.ContentView>>-1-AppWindow-1"

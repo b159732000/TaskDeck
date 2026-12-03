@@ -1157,6 +1157,8 @@ private struct TerminalTabsView: View {
     @EnvironmentObject var session: TaskSession
     @EnvironmentObject var model: AppModel
     let order: [String]
+    /// Every tab's note as a second line — one global switch.
+    @AppStorage(PaneNoteRules.previewsKey) private var showNoteLines = PaneNoteRules.previewsDefault
 
     var body: some View {
         let selected = TerminalTabRules.selected(order: order, active: session.machine.activeTab)
@@ -1173,7 +1175,9 @@ private struct TerminalTabsView: View {
                 },
                 onRenameCancel: { session.returnKeyboardAfterRename($0) },
                 onPickLabel: { session.setPaneLabel($0, team: $1) },
-                onEditNote: { session.editPaneNote($0) })
+                onEditNote: { session.editPaneNote($0) },
+                showNoteLines: showNoteLines,
+                onToggleNoteLines: { showNoteLines.toggle() })
             ZStack {
                 ForEach(order, id: \.self) { id in
                     let shown = id == selected
@@ -1198,7 +1202,8 @@ private struct TerminalTabsView: View {
                                label: spec.flatMap(PaneLabelRules.label),
                                chip: spec.flatMap(PaneLabelRules.chip),
                                labelChoices: spec.map(model.paneLabelChoices) ?? [],
-                               notePreview: spec.flatMap { PaneNoteRules.preview($0.note) })
+                               notePreview: spec.flatMap { PaneNoteRules.preview($0.note) },
+                               noteLine: session.paneNoteLines[id])
     }
 }
 
@@ -1303,6 +1308,16 @@ struct PaneContainerView: View {
     @State private var recordFlash: String?
     /// The ⋯ menu's 重新命名…: the header's name is an inline field.
     @State private var renaming = false
+    /// The pane's note as one line in the header — the tab strip's switch.
+    @AppStorage(PaneNoteRules.previewsKey) private var showNoteLines = PaneNoteRules.previewsDefault
+
+    /// The note line in this header: split mode, or a side pane in either
+    /// mode. A tab-mode grid pane's line is on its tab already.
+    private var headerNoteLine: String? {
+        guard showNoteLines,
+              !session.machine.isTabMode || spec?.location == "side" else { return nil }
+        return session.paneNoteLines[specID]
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1487,6 +1502,24 @@ struct PaneContainerView: View {
                     .padding(.vertical, 1.5)
                     .background(Theme.accent.opacity(0.14), in: Capsule())
                     .transition(.opacity)
+            }
+            // The note, in the header's free space: no height of its own, so
+            // a note never resizes the terminal. It gives way first when the
+            // pane is narrow (the name and badges keep their room); a click
+            // opens it, like the mark.
+            if let line = headerNoteLine, let spec {
+                Button { session.editPaneNote(spec.id) } label: {
+                    Text(line)
+                        .font(Theme.Fonts.ui(10 * model.uiScale))
+                        .foregroundStyle(Theme.text3)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 4)
+                .layoutPriority(-1)
+                .help("備註：\n\(PaneNoteRules.preview(spec.note) ?? line)")
             }
             Spacer()
             Menu {
