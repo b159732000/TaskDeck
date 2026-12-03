@@ -24,6 +24,33 @@ struct VisualEffectBackground: NSViewRepresentable {
     }
 }
 
+/// Which window is which — the main window, or one task's popout — as the
+/// glass probe inside it says (`WindowRoleRules`). `frameAutosaveName` cannot
+/// tell: SwiftUI replaces the name the probe asks for with its own, so the
+/// main window used to go unrecognised (no tab on show ever counted as seen).
+/// Weak keys: a closed window drops out by itself.
+@MainActor
+enum WindowRoles {
+    private static let table = NSMapTable<NSWindow, NSString>.weakToStrongObjects()
+
+    static func set(_ role: String?, for window: NSWindow) {
+        if let role {
+            table.setObject(role as NSString, forKey: window)
+        } else {
+            table.removeObject(forKey: window)
+        }
+    }
+
+    static func role(of window: NSWindow) -> String? {
+        table.object(forKey: window) as String?
+    }
+
+    /// The window playing `role`, if one is open.
+    static func window(_ role: String) -> NSWindow? {
+        NSApp?.windows.first { self.role(of: $0) == role }
+    }
+}
+
 /// Makes the hosting NSWindow non-opaque with a transparent titlebar.
 /// SwiftUI re-asserts window properties at various points, so the settings
 /// are re-applied on window key/main transitions instead of only once.
@@ -31,12 +58,16 @@ struct TransparentWindow: NSViewRepresentable {
     var autosaveName: String?
 
     func makeNSView(context: Context) -> NSView { Probe(autosaveName: autosaveName) }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? Probe)?.update(autosaveName: autosaveName)
+    }
 
     final class Probe: NSView {
-        private let autosaveName: String?
+        private var autosaveName: String?
         private var didRestoreFrame = false
         private var tokens: [NSObjectProtocol] = []
+        /// The window this probe gave its role to (`WindowRoles`).
+        private weak var roleWindow: NSWindow?
 
         init(autosaveName: String?) {
             self.autosaveName = autosaveName
@@ -46,8 +77,24 @@ struct TransparentWindow: NSViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError() }
 
+        /// A popout whose task was renamed asks for the new role.
+        func update(autosaveName name: String?) {
+            guard name != autosaveName else { return }
+            autosaveName = name
+            claimRole()
+        }
+
+        /// The window this probe sits in plays the probe's role — kept apart
+        /// from `frameAutosaveName`, which SwiftUI replaces with its own.
+        private func claimRole() {
+            if let old = roleWindow, old !== window { WindowRoles.set(nil, for: old) }
+            roleWindow = window
+            if let window { WindowRoles.set(autosaveName, for: window) }
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            claimRole()
             applyGlass()
             DispatchQueue.main.async { [weak self] in self?.applyGlass() }
 

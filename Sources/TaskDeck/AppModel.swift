@@ -630,7 +630,8 @@ final class AppModel: ObservableObject {
     func focusPriorityTask(_ slug: String) {
         selectTask(slug)
         guard let app = NSApp else { return }
-        app.windows.first(where: { $0.frameAutosaveName == "JamesDesk.main" })?
+        (WindowRoles.window(WindowRoleRules.main)
+            ?? app.windows.first(where: { $0.frameAutosaveName == WindowRoleRules.main }))?
             .makeKeyAndOrderFront(nil)
         app.activate()
     }
@@ -1426,12 +1427,13 @@ final class AppModel: ObservableObject {
     /// The task on screen in the key window of the active app: the main
     /// window's selection, or the task a popout shows. nil when another app
     /// is in front or a window without a task is key (settings, a sheet).
-    private func taskOnScreen() -> String? {
+    /// The window is told by the role its glass probe registered, not by its
+    /// autosave name, which SwiftUI replaces (`WindowRoleRules`).
+    func taskOnScreen() -> String? {
         guard let app = NSApp, app.isActive, let window = app.keyWindow else { return nil }
-        let name = window.frameAutosaveName
-        if name == "JamesDesk.main" { return selection }
-        let popout = "JamesDesk.task."
-        return name.hasPrefix(popout) ? String(name.dropFirst(popout.count)) : nil
+        return WindowRoleRules.task(role: WindowRoles.role(of: window),
+                                    autosaveName: window.frameAutosaveName,
+                                    selection: selection)
     }
 
     private static func derivedCachesEqual(_ lhs: [String: Derived],

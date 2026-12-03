@@ -203,7 +203,11 @@ instead of `.system(size:)` and literal colours in new UI.
   (`tabSeenAI`, UserDefaults, pruned and carried like `ackedAI`; rules in
   `TabSeenRules`), never `ackedAI` — the sidebar's 等你 / 已讀 does not move.
   A tab left behind lights 新輸出 again only for a newer stop; 要授權 is never
-  marked.
+  marked. Which window is key is told by the role its glass probe registers
+  (`WindowRoles`, `WindowRoleRules`), never by `frameAutosaveName`: SwiftUI
+  replaces that name with its own, so until 2026-12-03 no task was ever "on
+  screen" — no tab on show was marked, nothing on screen was acked, and a
+  mainline alert fired while James was looking at the task.
   A pane also has its own name and AI-account label, set by hand (James
   2026-12-01; double-click a tab, its right-click menu, or the pane ⋯ menu
   in split mode): `PaneSpec.customTitle` (nil = `title`) and `teamLabel`

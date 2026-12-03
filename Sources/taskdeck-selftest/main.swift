@@ -2372,5 +2372,56 @@ check("pane note: a side pane keeps a note too",
       (try? tabsEncoder.encode(noteSidePane)).flatMap { try? JSONDecoder().decode(PaneSpec.self, from: $0) }?
           .note == "tail -f log")
 
+// MARK: the window a tab is on show in — told by its role, not its autosave name
+
+let swiftUIName = "SwiftUI.WindowGroup<SwiftUI.ModifiedContent<TaskDeck.ContentView>>-1-AppWindow-1"
+check("window role: the main window shows the selection though SwiftUI renamed it",
+      WindowRoleRules.task(role: WindowRoleRules.main, autosaveName: swiftUIName, selection: "Agent 遊戲")
+          == "Agent 遊戲")
+check("window role: by its autosave name alone that window shows no task (the 12-03 新輸出 bug)",
+      WindowRoleRules.task(role: nil, autosaveName: swiftUIName, selection: "Agent 遊戲") == nil)
+check("window role: a popout shows its own task, whatever SwiftUI named it",
+      WindowRoleRules.task(role: WindowRoleRules.task("Agent 遊戲"), autosaveName: "task-AppWindow-1",
+                           selection: "Meshy Land") == "Agent 遊戲")
+check("window role: settings, a sheet, no selection or an empty popout role show no task",
+      WindowRoleRules.task(role: nil, autosaveName: "com_apple_SwiftUI_Settings_window", selection: "x") == nil
+      && WindowRoleRules.task(role: WindowRoleRules.main, autosaveName: "", selection: nil) == nil
+      && WindowRoleRules.task(role: WindowRoleRules.taskPrefix, autosaveName: "", selection: "x") == nil)
+check("window role: an autosave name that did stick still counts (fallback)",
+      WindowRoleRules.task(role: nil, autosaveName: WindowRoleRules.main, selection: "x") == "x")
+
+// James's tab 「換角 & 排行榜 skill 架構」 (AC0C7F13) shows session 9d63da9a, which
+// stopped 2026-12-01 20:37:04; the sidebar ack (20:19:34) predates the stop.
+let stuckStop = Date(timeIntervalSince1970: 1796128624.168428)
+let stuckAck = Date(timeIntervalSince1970: 1796127574.665835)
+let stuckNow = Date(timeIntervalSince1970: 1796282500)
+let stuckOrder = ["AC0C7F13", "2768A5E5", "04DEB85A", "06F1E35F", "A333F69E"]
+let stuckTabs = [
+    TabSeenRules.Tab(pane: "AC0C7F13", sid: "9d63da9a", state: "waiting", ts: stuckStop),
+    TabSeenRules.Tab(pane: "06F1E35F", sid: "cc6d83d1", state: "running", ts: stuckNow.addingTimeInterval(-60)),
+]
+func stuckRefresh(role: String?, seen: [String: Date], active: String,
+                  tabs: [TabSeenRules.Tab] = stuckTabs) -> (seen: [String: Date], live: [String: LiveState]) {
+    let onScreen = WindowRoleRules.task(role: role, autosaveName: swiftUIName, selection: "Agent 遊戲")
+    let shown = TabSeenRules.shownTab(onScreen: onScreen == "Agent 遊戲", tabMode: true,
+                                      order: stuckOrder, active: active)
+    return TabSeenRules.refresh(tabs: tabs, shown: shown, acked: ["9d63da9a": stuckAck],
+                                seen: seen, now: stuckNow)
+}
+let stuckBefore = stuckRefresh(role: nil, seen: [:], active: "AC0C7F13")
+check("tab seen: read by autosave name, the tab on show kept 新輸出 and wrote no mark (the bug)",
+      stuckBefore.live["AC0C7F13"] == .newOutput && stuckBefore.seen.isEmpty)
+let stuckClicked = stuckRefresh(role: WindowRoleRules.main, seen: [:], active: "AC0C7F13")
+check("tab seen: told by its role, the tab on show clears and marks that stop",
+      stuckClicked.live["AC0C7F13"] == nil && stuckClicked.seen["9d63da9a"] == stuckStop)
+let stuckLeft = stuckRefresh(role: WindowRoleRules.main, seen: stuckClicked.seen, active: "06F1E35F")
+check("tab seen: …and stays clear once another tab is on show (an idle re-notify keeps the stamp)",
+      stuckLeft.live["AC0C7F13"] == nil && stuckLeft.seen == stuckClicked.seen)
+let stuckNewTurn = stuckRefresh(role: WindowRoleRules.main, seen: stuckClicked.seen, active: "06F1E35F",
+    tabs: [TabSeenRules.Tab(pane: "AC0C7F13", sid: "9d63da9a", state: "waiting",
+                            ts: stuckNow.addingTimeInterval(-5))])
+check("tab seen: …until that session stops again with something new",
+      stuckNewTurn.live["AC0C7F13"] == .newOutput)
+
 print(failures == 0 ? "\nALL PASS" : "\n\(failures) FAILURE(S)")
 exit(failures == 0 ? 0 : 1)

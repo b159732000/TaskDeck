@@ -82,6 +82,10 @@ final class SnapshotService {
                 "file": file.lastPathComponent,
                 "frame": [Int(frame.origin.x), Int(frame.origin.y), Int(frame.width), Int(frame.height)],
                 "scale": window.backingScaleFactor,
+                // Who the window is (`WindowRoles`) next to the autosave name
+                // SwiftUI gave it — the two used to be confused.
+                "role": WindowRoles.role(of: window) ?? "",
+                "autosave": window.frameAutosaveName,
                 // List rows: count + visible count, so an empty sidebar in the
                 // PNG can be told apart from a capture miss.
                 "tables": Self.tables(in: view).map { table -> [String: Any] in
@@ -110,6 +114,9 @@ final class SnapshotService {
         if let model = AppDelegate.model {
             sidecar["accounts"] = model.accountSnapshot()
             sidecar["selection"] = model.selection ?? ""
+            // The task the tab strip treats as on screen ("" = none: another
+            // app in front, or no task window key).
+            sidecar["onScreen"] = model.taskOnScreen() ?? ""
         }
         guard let data = try? JSONSerialization.data(withJSONObject: sidecar, options: [.prettyPrinted, .sortedKeys]) else {
             return nil
@@ -131,8 +138,16 @@ final class SnapshotService {
     }
 
     /// "main" for the app window, "task-<slug>" for a popout; the SwiftUI
-    /// autosave names are unreadable type paths.
+    /// autosave names are unreadable type paths, so the window's role comes
+    /// first.
     private static func shortName(_ window: NSWindow) -> String {
+        if let role = WindowRoles.role(of: window) {
+            if role == WindowRoleRules.main { return "main" }
+            if role.hasPrefix(WindowRoleRules.taskPrefix) {
+                return "task-" + role.dropFirst(WindowRoleRules.taskPrefix.count)
+                    .replacingOccurrences(of: "/", with: "_")
+            }
+        }
         let auto = window.frameAutosaveName
         if auto.hasPrefix("JamesDesk.task.") { return "task-" + auto.dropFirst("JamesDesk.task.".count) }
         if auto.contains("AppWindow") || auto == "JamesDesk.main" || auto.isEmpty { return "main" }

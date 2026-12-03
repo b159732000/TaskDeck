@@ -63,6 +63,39 @@ public enum TerminalTabRules {
     }
 }
 
+/// Which task a window shows — the main window's selection, or the task of a
+/// popout — from the role its glass probe gave it (`WindowRoles` in the GUI).
+///
+/// It used to be read off `NSWindow.frameAutosaveName`, the name the probe
+/// asks AppKit for. SwiftUI keeps its own autosave name on WindowGroup
+/// windows ("…-AppWindow-1", the name their frames are saved under; no frame
+/// was ever saved as "JamesDesk.main"), so the main window was never
+/// recognised: no task was ever on screen, the tab on show never counted as
+/// seen and kept 新輸出 (James 2026-12-03: 「tab 上怎麼一直顯示有新輸出？但我
+/// 明明點過這個分頁依然沒有消失」), a task on screen never acked what it showed,
+/// and a mainline alert fired while he was looking at the task. The autosave
+/// name stays as a fallback only.
+public enum WindowRoleRules {
+    public static let main = "JamesDesk.main"
+    public static let taskPrefix = "JamesDesk.task."
+
+    /// The role of the popout that shows `slug`.
+    public static func task(_ slug: String) -> String { taskPrefix + slug }
+
+    /// The task a key window shows; nil = none there (settings, a sheet, a
+    /// window that has no role and an autosave name SwiftUI chose).
+    public static func task(role: String?, autosaveName: String, selection: String?) -> String? {
+        for name in [role, autosaveName].compactMap({ $0 }) {
+            if name == main { return selection }
+            if name.hasPrefix(taskPrefix) {
+                let slug = String(name.dropFirst(taskPrefix.count))
+                return slug.isEmpty ? nil : slug
+            }
+        }
+        return nil
+    }
+}
+
 /// The tab strip's own "seen" mark (James, 2026-12-01: 「tab 點擊之後 tab 上的
 /// 新輸出標籤還在」).
 ///

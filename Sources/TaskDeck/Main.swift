@@ -293,7 +293,7 @@ struct ContentView: View {
         // titlebar-view sweep).
         .background(Theme.windowBG.ignoresSafeArea())
         .priorityAlertChrome()
-        .glassWindow(autosave: "JamesDesk.main")
+        .glassWindow(autosave: WindowRoleRules.main)
         .preferredColorScheme(.dark)
     }
 }
@@ -310,7 +310,7 @@ struct PopoutRoot: View {
             .tint(Theme.accent) // see ContentView
             .background(Theme.windowBG.ignoresSafeArea()) // see ContentView
             .priorityAlertChrome()
-            .glassWindow(autosave: "JamesDesk.task.\(slug)") // 每個任務各記各的位置
+            .glassWindow(autosave: WindowRoleRules.task(slug)) // 每個任務各記各的位置
             .preferredColorScheme(.dark)
     }
 }
