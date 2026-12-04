@@ -812,6 +812,10 @@ final class AppModel: ObservableObject {
         // first. Its tabs are not recorded as closed: there is no note left
         // to record them in.
         sessions[slug]?.flushAll()
+        // Its closed tabs (ClosedTabs) follow the note into the Trash: put the
+        // note back and they can be put back too.
+        let closedArchive = sessions[slug]?.closedArchiveFile
+            ?? TaskStore.frontmatter(store.read(slug))["id"].flatMap { ClosedTabs.fileURL(taskKey: $0) }
         // Transaction order: trash the note FIRST. If trashing fails we abort
         // with everything intact — the old order killed the panes and deleted
         // the machine state before attempting the trash, so a failed trash
@@ -824,6 +828,9 @@ final class AppModel: ObservableObject {
                 NSLog("TaskDeck: trash \(slug) failed — delete aborted, nothing touched: \(error)")
                 return
             }
+        }
+        if let closedArchive, FileManager.default.fileExists(atPath: closedArchive.path) {
+            try? FileManager.default.trashItem(at: closedArchive, resultingItemURL: nil)
         }
         // Note is safely in the Trash; now clean up the rest.
         for info in paneRuntime.values where paneBelongs(info, to: slug) {
@@ -1575,6 +1582,31 @@ final class AppModel: ObservableObject {
     /// A pane's name as its tab shows it, for the account tooltips and menus.
     func paneName(_ slug: String, _ specID: String) -> String {
         machineState(slug).panes.first { $0.id == specID }.map(PaneLabelRules.displayTitle) ?? "?"
+    }
+
+    /// The tab, in any task on this Mac, that holds conversation `sid`
+    /// already (`ClosedTabs.openTab`): reopening a closed tab never starts a
+    /// second claude on it. Reads every task's panes and their reports — on a
+    /// click or when the 已關閉 list opens, never while rendering.
+    func openTab(holding sid: String) -> ClosedTabs.OpenTab? {
+        openTabsBySession()[sid.lowercased()]
+    }
+
+    /// Every conversation a tab holds, in one pass (the 已關閉 list's rows).
+    func openTabsBySession() -> [String: ClosedTabs.OpenTab] {
+        let reports = Paths.paneSessionsDir
+        let states = tasks.map { (slug: $0.id, machine: machineState($0.id)) }
+        return ClosedTabs.openTabs(tasks: states,
+                                   reported: { PaneSessionFiles.read(directory: reports, paneID: $0)?.sid },
+                                   running: { [paneRuntime] in paneRuntime[$0]?.running == true })
+    }
+
+    /// Show a tab of another task: the main window turns to that task, then
+    /// to the tab.
+    func reveal(_ tab: ClosedTabs.OpenTab) {
+        if selection != tab.task { selectTask(tab.task) }
+        let target = session(tab.task)
+        DispatchQueue.main.async { target.showPane(tab.specID) }
     }
 
     /// What the task's held sessions — stops that left sub-agents, background
@@ -2415,6 +2447,29 @@ final class TaskSession: ObservableObject {
     /// go in).
     private var paneLogBlocked = false
 
+    // 重新打開關掉的分頁 (ClosedTabs): this Mac's archive of the task's closed
+    // tabs, keyed by the task's permanent id, and what 已關閉 / ⇧⌘T list.
+
+    private var closedArchive = ClosedTabs.Archive()
+    private var closedArchiveKey: String?
+    /// The archive file was there but would not read: it is set aside before
+    /// the first save, never overwritten.
+    private var closedArchiveUnreadable = false
+    /// The closed tabs that can be reopened, newest first (`ClosedTabs.items`):
+    /// archive entries not reopened yet, plus this Mac's 已關閉 records in the
+    /// note that no entry covers.
+    @Published private(set) var closedTabs: [ClosedTabs.Item] = []
+
+    /// What a reopened tab says in its header — its conversation resumed, or
+    /// not and why — by spec id. A success goes by itself; a miss stays until
+    /// clicked away.
+    struct ReopenNotice: Equatable {
+        let notice: ClosedTabs.Notice
+        let serial: UInt64
+    }
+    @Published private(set) var reopenNotices: [String: ReopenNotice] = [:]
+    private var reopenNoticeSerial: UInt64 = 0
+
     init(slug: String, app: AppModel) {
         self.slug = slug
         self.app = app
@@ -2435,6 +2490,12 @@ final class TaskSession: ObservableObject {
         tabsMenu.session = self
         tabsMenu.sync(machine)
         refreshPaneNoteLines()
+        // The archive is found by the permanent id the note already has; one
+        // is stamped only when a tab closes (`permanentID`).
+        if let key = TaskStore.frontmatter(loaded)["id"], !key.isEmpty {
+            loadClosedArchive(key)
+        }
+        refreshClosedTabs()
         autoStartPanes()
     }
 
@@ -2496,6 +2557,8 @@ final class TaskSession: ObservableObject {
             pendingClosed.removeAll()
         }
         baseText = merged
+        // A record edited, added or deleted elsewhere changes what 已關閉 lists.
+        refreshClosedTabs()
     }
 
     /// User-typed one-line status (frontmatter `latest`), shown under the
@@ -2563,6 +2626,7 @@ final class TaskSession: ObservableObject {
                 PaneLog.addClosed($0, machine: app.paneLogMachine, record: $1)
             }
         }
+        refreshClosedTabs()
     }
 
     private func scheduleMachineSave() {
@@ -2688,6 +2752,12 @@ final class TaskSession: ObservableObject {
         add(spec, side: side)
     }
 
+    /// A test task's pane from the dev driver (`DevDriver`), added as 新終端
+    /// adds one.
+    func addDriverPane(_ spec: PaneSpec) {
+        add(spec, side: spec.location == "side")
+    }
+
     func addCommandPane(title: String, command: String, side: Bool = false) {
         add(PaneSpec(title: title.isEmpty ? command : title, kind: "command", command: command),
             side: side)
@@ -2706,8 +2776,13 @@ final class TaskSession: ObservableObject {
         let reports = Paths.paneSessionsDir
         let openSids = Set(machine.panes.compactMap { $0.sessionID?.lowercased() })
             .union(machine.panes.compactMap { PaneSessionFiles.read(directory: reports, paneID: $0.id)?.sid })
+        // A closed tab's conversation is reopened WITH its tab — name, note,
+        // directory — from 已關閉 (`reopen`); 續上 keeps to the conversations no
+        // tab holds, open or closed. Once its tab is reopened without it (not
+        // found under its account, …) it is 續上's again.
+        let closedSids = Set(closedTabs.compactMap { $0.conversation?.sid.lowercased() })
         let ids = SessionDiscovery.resumableReferences(
-            in: noteText, openSessionIDs: openSids
+            in: noteText, openSessionIDs: openSids.union(closedSids)
         )
         let teams = app.cachedTeamsFromSessionFiles(ids)
         return ids.compactMap { sid in teams[sid].map { (sid, $0) } }
@@ -2793,14 +2868,30 @@ final class TaskSession: ObservableObject {
     /// size (向下 on a laptop, 向右 once the stage is ≥ 1200 pt wide).
     var preferredSplitAxis = "v"
 
-    private func add(_ spec: PaneSpec, side: Bool = false) {
+    /// Where a new grid pane goes: next to the pane last focused (a new
+    /// terminal), or back where a reopened tab was — after the tab that was on
+    /// its left, or first.
+    private enum Placement {
+        case focused
+        case after(String)
+        case first
+    }
+
+    private func add(_ spec: PaneSpec, side: Bool = false, placement: Placement = .focused) {
         var spec = spec
         if side { spec.location = "side" }
         machine.panes.append(spec)
         if !side {
             // Side panes never enter the grid's split tree.
             if let layout = machine.layout {
-                if let f = focusedSpecID, LayoutOps.contains(layout, f) {
+                let first = TerminalTabRules.order(layout).first
+                if case .after(let left) = placement, LayoutOps.contains(layout, left) {
+                    machine.layout = LayoutOps.insertSplit(layout, target: left, axis: preferredSplitAxis,
+                                                           newPane: spec.id)
+                } else if case .first = placement, let first {
+                    machine.layout = LayoutOps.insertSplitBefore(layout, target: first,
+                                                                 axis: preferredSplitAxis, newPane: spec.id)
+                } else if let f = focusedSpecID, LayoutOps.contains(layout, f) {
                     machine.layout = LayoutOps.insertSplit(layout, target: f, axis: preferredSplitAxis, newPane: spec.id)
                 } else {
                     machine.layout = .split(axis: preferredSplitAxis, ratio: 0.5, a: layout, b: .pane(spec.id))
@@ -2892,9 +2983,30 @@ final class TaskSession: ObservableObject {
         // (stamped like any commit) and the conversation it ran, read before
         // its session report is removed below. A plain shell tab without a
         // note leaves no record. (The one path that takes a pane out of a
-        // task: the pane ⋯ menu's 關閉 and the exited bar's 關閉 both land here.)
+        // task: the pane ⋯ menu's 關閉, the exited bar's 關閉 and the tab's ×
+        // all land here.)
         commitPaneNotes()
-        let record = closedRecord(spec.id)
+        let now = Date()
+        var record: String?
+        if let closing = self.spec(spec.id) {
+            let conversation = PaneLog.conversation(
+                closing, report: PaneSessionFiles.read(directory: Paths.paneSessionsDir, paneID: closing.id),
+                teams: app.config.teams)
+            record = PaneLog.entry(closing, conversation: conversation).map { PaneLog.closedRecord($0, at: now) }
+            // 重新打開: the whole tab goes to this Mac's archive (ClosedTabs) —
+            // what 已關閉 and ⇧⌘T bring back, and this Mac's copy of the record.
+            let order = tabOrder
+            let after = order.firstIndex(of: closing.id).flatMap { $0 > 0 ? order[$0 - 1] : nil }
+            let key = permanentID()
+            if key != closedArchiveKey { loadClosedArchive(key) }
+            let next = ClosedTabs.recording(closedArchive, closing: closing, conversation: conversation,
+                                            record: record, after: after, at: now)
+            if next != closedArchive {
+                closedArchive = next
+                saveClosedArchive()
+            }
+        }
+        dismissReopenNotice(spec.id)
         // Tab mode: closing the tab on show hands over to its neighbour —
         // worked out before the layout loses the pane.
         let closingShownTab = isTabMode && selectedTab == spec.id
@@ -2930,16 +3042,137 @@ final class TaskSession: ObservableObject {
         } else {
             syncPaneLog()
         }
+        refreshClosedTabs()
     }
 
-    /// The 已關閉 record pane `id` leaves when closed now; nil = nothing to
-    /// record (a plain shell tab without a note).
-    private func closedRecord(_ id: String) -> String? {
-        guard let spec = spec(id) else { return nil }
-        let conversation = PaneLog.conversation(
-            spec, report: PaneSessionFiles.read(directory: Paths.paneSessionsDir, paneID: id),
-            teams: app.config.teams)
-        return PaneLog.entry(spec, conversation: conversation).map { PaneLog.closedRecord($0, at: Date()) }
+    // MARK: - 重新打開關掉的分頁 (ClosedTabs)
+
+    private func loadClosedArchive(_ key: String) {
+        closedArchiveKey = key
+        if let archive = ClosedTabs.load(taskKey: key) {
+            closedArchive = archive
+            closedArchiveUnreadable = false
+        } else {
+            NSLog("TaskDeck: closed-tab archive for \(slug) unreadable — set aside at the next save")
+            closedArchive = ClosedTabs.Archive()
+            closedArchiveUnreadable = true
+        }
+    }
+
+    private func saveClosedArchive() {
+        guard let key = closedArchiveKey else { return }
+        if closedArchiveUnreadable {
+            ClosedTabs.setAside(taskKey: key)
+            closedArchiveUnreadable = false
+        }
+        ClosedTabs.save(closedArchive, taskKey: key)
+    }
+
+    /// What 已關閉 lists and ⇧⌘T takes, from the archive and the note as they
+    /// stand; publishes only a change.
+    func refreshClosedTabs() {
+        guard !deleted else { return }
+        let next = ClosedTabs.items(archive: closedArchive, noteText: noteText,
+                                    machineID: app.paneLogMachine.id, teams: app.config.teams)
+        if next != closedTabs { closedTabs = next }
+        tabsMenu.syncReopen(next.first?.title)
+    }
+
+    /// A row of the 已關閉 list: the tab it brings back, or the tab that holds
+    /// its conversation already.
+    struct ClosedTabRow: Identifiable {
+        let item: ClosedTabs.Item
+        let open: ClosedTabs.OpenTab?
+        let outcome: ClosedTabs.Outcome
+        var id: String { item.id }
+    }
+
+    /// The list as it would act now — a look at the transcripts on disk, so
+    /// built when the list opens, not on every render.
+    func closedTabRows() -> [ClosedTabRow] {
+        refreshClosedTabs()
+        let held = closedTabs.contains { $0.conversation != nil } ? app.openTabsBySession() : [:]
+        return closedTabs.map { item in
+            let open = item.conversation.flatMap { held[$0.sid.lowercased()] }
+            let plan = ClosedTabs.plan(item, teams: app.config.teams, defaultCwd: app.config.defaultCwd,
+                                       transcript: ClosedTabs.findTranscript)
+            return ClosedTabRow(item: item, open: open, outcome: plan.outcome)
+        }
+    }
+
+    /// Bring a closed tab back (已關閉's row, ⇧⌘T): a new tab with its name,
+    /// label, note, directory and account where it was. Its conversation is
+    /// resumed when it checks out (`ClosedTabs.plan`); otherwise the same
+    /// account starts a new one, and the tab's header says why. A conversation
+    /// another tab holds already is not opened twice: that tab is shown.
+    func reopen(_ item: ClosedTabs.Item) {
+        guard !deleted else { return }
+        if let sid = item.conversation?.sid, let open = app.openTab(holding: sid) {
+            reveal(open)
+            return
+        }
+        let plan = ClosedTabs.plan(item, teams: app.config.teams, defaultCwd: app.config.defaultCwd,
+                                   transcript: ClosedTabs.findTranscript)
+        let spec = plan.spec
+        if let fresh = plan.freshSession, let team = fresh.team {
+            // A new claude conversation: its id is in the note before it starts,
+            // as 新終端 → AI does.
+            noteText = TaskStore.recordSession(noteText, team: team, sid: fresh.sid).text
+        }
+        // The note comes back as it was written; only what is typed from here
+        // on gets a stamp.
+        noteCommits.baseline(spec.id, note: spec.note)
+        showReopenNotice(spec.id, ClosedTabs.notice(plan))
+        let placement: Placement
+        if let entry = item.entry, spec.location != "side" {
+            placement = entry.after.map { .after($0) } ?? .first
+        } else {
+            placement = .focused
+        }
+        add(spec, side: spec.location == "side", placement: placement)
+        let key = permanentID()
+        if key != closedArchiveKey { loadClosedArchive(key) }
+        closedArchive = ClosedTabs.markingReopened(closedArchive, item: item, as: spec.id, at: Date())
+        saveClosedArchive()
+        refreshClosedTabs()
+    }
+
+    /// ⇧⌘T: the tab closed last, as its 已關閉 row would.
+    func reopenLastClosedTab() {
+        refreshClosedTabs()
+        guard let item = closedTabs.first else { return }
+        reopen(item)
+    }
+
+    /// The tab that holds a conversation already: shown — its tab in tab mode
+    /// — in this task, or in the main window for another task.
+    func reveal(_ tab: ClosedTabs.OpenTab) {
+        if tab.task == slug {
+            showPane(tab.specID)
+        } else {
+            app.reveal(tab)
+        }
+    }
+
+    private func showReopenNotice(_ specID: String, _ notice: ClosedTabs.Notice) {
+        reopenNoticeSerial &+= 1
+        let serial = reopenNoticeSerial
+        reopenNotices[specID] = ReopenNotice(notice: notice, serial: serial)
+        guard notice.resumed else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+            guard let self, self.reopenNotices[specID]?.serial == serial else { return }
+            self.reopenNotices[specID] = nil
+        }
+    }
+
+    func dismissReopenNotice(_ specID: String) {
+        if reopenNotices[specID] != nil { reopenNotices[specID] = nil }
+    }
+
+    /// The archive file of a task about to be deleted (its note goes to the
+    /// Trash, this goes with it).
+    var closedArchiveFile: URL? {
+        closedArchiveKey.flatMap { ClosedTabs.fileURL(taskKey: $0) }
     }
 
     /// The task's permanent id (frontmatter `id`, rename-proof). Stamped at
@@ -3182,6 +3415,8 @@ final class TaskSession: ObservableObject {
 final class TerminalTabsMenuState: ObservableObject {
     @Published private(set) var isTabMode = false
     @Published private(set) var tabCount = 0
+    /// The name of the tab ⇧⌘T would reopen (the one closed last); nil = none.
+    @Published private(set) var reopenTitle: String?
     weak var session: TaskSession?
 
     func sync(_ machine: TaskMachineState) {
@@ -3189,5 +3424,9 @@ final class TerminalTabsMenuState: ObservableObject {
         let count = TerminalTabRules.order(machine.layout).count
         if tabs != isTabMode { isTabMode = tabs }
         if count != tabCount { tabCount = count }
+    }
+
+    func syncReopen(_ title: String?) {
+        if title != reopenTitle { reopenTitle = title }
     }
 }

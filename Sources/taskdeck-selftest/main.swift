@@ -4,6 +4,12 @@
 import Foundation
 import TaskDeckCore
 
+// `--reopen-dry-run [task…]`: what reopening this Mac's closed tabs would do,
+// read-only (ReopenDryRun.swift) — instead of the checks.
+if let flag = CommandLine.arguments.firstIndex(of: "--reopen-dry-run") {
+    exit(runReopenDryRun(only: Array(CommandLine.arguments[(flag + 1)...])))
+}
+
 var failures = 0
 
 func check(_ name: String, _ cond: @autoclosure () -> Bool) {
@@ -2415,6 +2421,10 @@ if let prefs = UserDefaults(suiteName: linesSuite) {
 // MARK: 分頁紀錄 — the task note's section listing its tabs and keeping the closed ones
 
 runPaneLogChecks()
+
+// MARK: 重新打開關掉的分頁 — the archive, the list, the reopened pane, the tab's ×
+
+runClosedTabChecks()
 
 // MARK: a task's AI accounts — every one its open AI conversations run
 

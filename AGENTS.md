@@ -51,6 +51,11 @@ unix socket ↔ `taskdeckd` (owns every PTY). Public, source-available repo
   (`PaneLog`: each Mac's tabs and closed tabs, between JamesDesk's comment
   markers — never edit the markers). Never add other template sections or
   reformat the rest of a note.
+- Closed tabs (`ClosedTabs`): `closePane` keeps each one's whole spec in
+  `App Support/TaskDeck/closed-tabs/<task id>.json`; 已關閉 / ⇧⌘T reopen it
+  (also from a note record alone), resuming an AI conversation only when its
+  transcript is under the account's config dir and was started in the tab's
+  directory, never onto a conversation another tab holds.
 - AI pane resume: uuid is written to the note first, then the session
   starts with `--session-id`; restart uses `-r <uuid> || --session-id
   <uuid>` (single line, resumes or creates). `TeamDef.args` are captured

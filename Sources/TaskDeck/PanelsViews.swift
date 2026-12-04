@@ -1347,6 +1347,11 @@ struct TaskDetailView: View {
                 }
                 Spacer()
                 ResourceMenu()
+                // 已關閉: the tabs to reopen — here unless the tab strip shows
+                // it (tab mode with tabs).
+                if !(session.machine.isTabMode && !session.tabOrder.isEmpty) {
+                    ClosedTabsButton(height: 18)
+                }
                 // 分割／分頁: how the grid shows its terminals (per task).
                 TerminalViewModeToggle(isTabMode: session.machine.isTabMode) {
                     session.toggleTabMode()

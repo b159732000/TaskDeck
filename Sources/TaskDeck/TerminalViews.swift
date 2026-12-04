@@ -1177,7 +1177,17 @@ private struct TerminalTabsView: View {
                 onPickLabel: { session.setPaneLabel($0, team: $1) },
                 onEditNote: { session.editPaneNote($0) },
                 showNoteLines: showNoteLines,
-                onToggleNoteLines: { showNoteLines.toggle() })
+                onToggleNoteLines: { showNoteLines.toggle() },
+                // The ×: the same close as the pane ⋯ menu's 關閉.
+                onClose: { id in
+                    if let spec = session.spec(id) { session.closePane(spec) }
+                },
+                confirmClose: { id in
+                    TerminalTabRules.closeNeedsConfirmation(live: model.paneLive[id] ?? .quiet,
+                                                            activity: model.paneActivity[id]?.kind)
+                },
+                accessory: AnyView(ClosedTabsButton(scale: model.uiScale)),
+                devTask: session.slug)
             ZStack {
                 ForEach(order, id: \.self) { id in
                     let shown = id == selected
@@ -1502,6 +1512,13 @@ struct PaneContainerView: View {
                     .padding(.vertical, 1.5)
                     .background(Theme.accent.opacity(0.14), in: Capsule())
                     .transition(.opacity)
+            }
+            // A reopened tab: its conversation resumed, or not and why
+            // (`TaskSession.reopen`).
+            if let notice = session.reopenNotices[specID] {
+                ReopenNoticeChip(notice: notice.notice, scale: model.uiScale) {
+                    session.dismissReopenNotice(specID)
+                }
             }
             // The note, in the header's free space: no height of its own, so
             // a note never resizes the terminal. It gives way first when the

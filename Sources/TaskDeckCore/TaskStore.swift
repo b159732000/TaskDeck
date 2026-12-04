@@ -149,6 +149,20 @@ public enum LayoutOps {
         }
     }
 
+    /// `insertSplit`, with the new pane in the FIRST half: it comes right
+    /// before `target` in layout (tab) order.
+    public static func insertSplitBefore(_ n: LayoutNode, target: String, axis: String,
+                                         newPane: String) -> LayoutNode {
+        switch n {
+        case .pane(let p):
+            return p == target ? .split(axis: axis, ratio: 0.5, a: .pane(newPane), b: n) : n
+        case .split(let ax, let r, let a, let b):
+            return .split(axis: ax, ratio: r,
+                          a: insertSplitBefore(a, target: target, axis: axis, newPane: newPane),
+                          b: insertSplitBefore(b, target: target, axis: axis, newPane: newPane))
+        }
+    }
+
     public static func remove(_ n: LayoutNode, target: String) -> LayoutNode? {
         switch n {
         case .pane(let p):

@@ -80,7 +80,8 @@ public enum PaneLog {
     }
 
     /// The AI conversation a tab ran: the account to resume it with and its id.
-    public struct Conversation: Equatable, Sendable {
+    /// Codable: a closed tab's archive keeps it (`ClosedTabs.Entry`).
+    public struct Conversation: Equatable, Sendable, Codable {
         public let team: String?
         public let sid: String
 

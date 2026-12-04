@@ -67,6 +67,26 @@ judging that needs a real screenshot from the user. See
 `SnapshotService.swift`. Prefer this over `screencapture`, which fails from
 a pane-hosted shell without a TCC grant.
 
+## Driving the UI for a live test
+
+`DevDriver` (beside SnapshotService) runs steps written to
+`snapshots/drive.json` — write it under another name and rename it into place,
+a half-written copy reads as nothing — and answers in
+`snapshots/drive-result.json`: `newTask`, `select` / `restoreSelection`,
+`tabMode`, `addShell`, `press {label}`, `reopenLast` (what ⇧⌘T runs),
+`labels`, `state`, `deleteTask`, `wait`. `press` runs a button's own action by
+its accessibility label. SwiftUI builds its accessibility tree only for an
+assistive client, so from inside the app only AppKit-backed controls are
+there (menus, the search field, the sidebar); a SwiftUI button the driver
+must reach registers its action with `.devPressTarget(label, task:)`, which
+does nothing unless a run has selected that test task (`DevPresses`) — the
+tab ×, the 已關閉 button and its rows so far. It touches only tasks named
+`JamesDesk 測試…` and presses only while the main window shows one, so a live
+check (close a tab with its ×, reopen it from 已關閉) never reaches the user's
+tasks. No permission prompt, no mouse, no focus change; the main window does
+show the test task while a run lasts, and every run ends with it back on the
+task it showed. Hover itself (the × appearing) cannot be driven this way.
+
 Relaunching the GUI while the user is active: `Scripts/dev.sh` quits and
 reopens the window (2–3 s). If the user may be typing in JamesDesk, gate it
 on idleness (front app not JamesDesk, or ≥ 90 s without input) rather than
@@ -299,7 +319,7 @@ instead of `.system(size:)` and literal colours in new UI.
   a machine-state save that changed it, at launch for every task, every 20 s
   for open tasks (a `/clear` changes the conversation); and a 已關閉 block
   where `TaskSession.closePane` — the only path that takes a pane out of a
-  task (the ⋯ menu's 關閉, the exited bar's 關閉) — inserts the closed tab's
+  task (the ⋯ menu's 關閉, the exited bar's 關閉, the tab's ×) — inserts the closed tab's
   record (close time `yyMMddHHmm`, last note stamped like a commit, its
   conversation), newest first. A plain shell tab without a note is neither
   listed nor recorded. The app never changes or removes a record once
@@ -324,10 +344,64 @@ instead of `.system(size:)` and literal colours in new UI.
   disk and would be overwritten. A section write first reloads the note from
   disk unless the app holds unsaved typing, so it never overwrites an AI's or
   Obsidian's edit with a stale copy. The 續上 list leaves out conversations
-  an open tab is running by its own report (the section now names them).
+  an open tab is running by its own report (the section now names them), and
+  those of the closed tabs 已關閉 lists (below).
   It replaces the read-only `<tasksDir>/分頁備註/` copies (2026-12-03 → 04): at
   launch a copy carrying JamesDesk's notice goes to the Trash once every note
   line in it is in its task note's section, then the folder if empty.
+- 重新打開關掉的分頁 (James 2026-12-04: 「能不能加一個功能把過去開過、後來關掉的
+  tab 重新打開來？如果有記錄到正確的 tab 在執行的 AI Session，就自動還原」;
+  `ClosedTabs`). `closePane` also puts the whole tab in this Mac's archive,
+  `App Support/TaskDeck/closed-tabs/<task permanent id>.json`: its `PaneSpec`
+  as it was (name, label, kind, account, args, cwd, side or grid, last note),
+  the conversation it last ran, the 已關閉 record it wrote (the archive is this
+  Mac's copy of those records — a record deleted from the note is still
+  here), and the tab on its left. Every closed tab but a plain shell nobody
+  named, labelled or noted that ran nothing. Deleting a task sends its archive
+  to the Trash with the note. The list (`ClosedTabs.items`, newest first) is
+  the archive's entries not reopened yet plus this Mac's 已關閉 records in the
+  note no entry covers (same close minute and conversation, else name) — tabs
+  closed before the archive existed; another Mac's records never (their
+  transcripts are on that Mac). It is the 「↺ 已關閉 N」 button at the tab
+  strip's end in tab mode, in the task header otherwise (a popover: name,
+  account, close time, the note's first line, and what a click will do); ⇧⌘T
+  (終端 → 重新打開「…」) takes its top row. Reopening (`ClosedTabs.plan`, then
+  `TaskSession.reopen`) adds a new pane (new spec id) where the tab was —
+  after its left neighbour, or first — with its name, label, account, args,
+  cwd and note (`PaneNoteCommits.baseline`: only lines typed afterwards get
+  stamps); a record alone gives name, account, note and conversation, and the
+  conversation's transcript the directory. An AI conversation is resumed
+  (`<team> <args> -r <sid> || … --session-id <sid>`, the AI pane's command)
+  only when it checks out: `<configDir>/projects/*/<sid>.jsonl` exists under
+  the account it is resumed with (where `claude -r` looks; the `<sid>/` folder
+  beside it is sidecars) and its first `cwd` row is the tab's directory.
+  Otherwise the tab's own account starts a new conversation, its id recorded
+  in AI Session 紀錄 first like 新終端 → AI, and the reason is shown
+  (`Reason`: not found, under another account, started elsewhere, codex /
+  opencode keep no ids, account no longer configured → a plain shell). A
+  shell that ran claude by hand comes back as that AI tab under its name.
+  claude and claude-aigw share ~/.claude: the tab's own account wins over the
+  report's. A conversation another tab on this Mac holds (an AI tab launched
+  with it, or a running tab reporting it — `ClosedTabs.openTabs`) is never
+  opened twice: the row says 已開著 and a click shows that tab. The tab's header
+  then carries a chip (`ReopenNoticeChip`): 已接回原對話 (goes after 12 s) or
+  沒接回原對話：<why> (stays until clicked; the tooltip has the whole story and
+  points at 續上 when the conversation is still on this Mac). The record is
+  never changed; the entry is marked reopened and leaves the list (a record
+  alone gets an entry of its own, already reopened); closing the tab again
+  adds a new one. 續上 keeps to conversations no tab holds, open or closed.
+  `taskdeck-selftest --reopen-dry-run [task…]` prints, read-only, what every
+  row on this Mac would do — outcome, directory, the command typed — without
+  starting anything.
+- The tab ×: a hovered tab shows one at its right end (its room is kept in
+  every tab, so hovering changes no width); it is an overlay over the tab, not
+  inside its Button, so a hidden × lets the click through. It calls
+  `closePane` like the ⋯ menu's 關閉, at once — the tab is a ⇧⌘T away — and
+  asks first only while something in the tab is at work
+  (`TerminalTabRules.closeNeedsConfirmation`: AI 在跑 or 要授權, a command
+  running). A second × within 0.6 s, and the double-click rename it would
+  turn into on the tab sliding under the pointer, are ignored
+  (`acceptsClose`).
 - The main window's task survives a relaunch (UserDefaults `selectedTask`,
   plus `selectedTaskKey` = its permanent id for a rename in between;
   `LaunchSelectionRules`); it used to be the first active task every time,

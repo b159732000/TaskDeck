@@ -55,12 +55,20 @@ enum TerminalTabLayout {
     /// The note line starts under the dot's visible edge: PulseDot is a 7 pt
     /// dot centred in 17 pt.
     static let noteInset: CGFloat = 5
+    /// The × of a hovered tab: its square, and its gap to the tab's right
+    /// edge. Its room is kept in every tab, × or not, so hovering a tab never
+    /// changes its width.
+    static let closeSize: CGFloat = 14
+    static let closeTrailing: CGFloat = 4
 }
 
-/// The strip above the stacked terminals in tab mode. Tabs never close from
-/// here (no ✕): closing stays in the pane's ⋯ menu, one deliberate step away.
-/// A double-click on a tab (or right-click → 重新命名…) renames it in place;
-/// right-click → AI 帳號 marks the account it uses, → 編輯備註… opens its note.
+/// The strip above the stacked terminals in tab mode. A hovered tab shows an
+/// × (James 2026-12-04) that closes it the way the pane ⋯ menu's 關閉 does —
+/// `TaskSession.closePane`, recorded in 已關閉 and reopened from there or with
+/// ⇧⌘T — asking first only while something in it is at work
+/// (`TerminalTabRules.closeNeedsConfirmation`). A double-click on a tab (or
+/// right-click → 重新命名…) renames it in place; right-click → AI 帳號 marks
+/// the account it uses, → 編輯備註… opens its note.
 struct TerminalTabStrip: View {
     let items: [TerminalTabItem]
     var scale: CGFloat = 1
@@ -79,19 +87,45 @@ struct TerminalTabStrip: View {
     var showNoteLines = false
     /// The switch at the strip's end; nil = no switch.
     var onToggleNoteLines: (() -> Void)? = nil
+    /// A hovered tab's ×: close that tab (spec id); nil = no ×.
+    var onClose: ((String) -> Void)? = nil
+    /// Ask before closing this tab — read at the click, so it is what the tab
+    /// is doing then.
+    var confirmClose: (String) -> Bool = { _ in false }
+    /// Shown before the note-lines switch (the 已關閉 list).
+    var accessory: AnyView? = nil
+    /// The task the strip belongs to, for the dev driver (`DevPresses`).
+    var devTask: String? = nil
 
     /// The tab whose name is being edited.
     @State private var renaming: String?
+    /// The last × that closed a tab: a double-click's second click lands on
+    /// the tab that slid under the pointer, and must neither close nor
+    /// rename it.
+    @State private var lastClose: Date?
 
     private var selectedID: String? { items.first(where: \.selected)?.id }
+
+    private var closedJustNow: Bool {
+        !TerminalTabRules.acceptsClose(lastClose: lastClose, now: Date())
+    }
 
     var body: some View {
         HStack(spacing: 6) {
             tabs
+            if let accessory { accessory }
             if let onToggleNoteLines {
                 TabNoteLinesToggle(isOn: showNoteLines, scale: scale, action: onToggleNoteLines)
             }
         }
+    }
+
+    private func close(_ id: String, with action: (String) -> Void) {
+        let now = Date()
+        guard TerminalTabRules.acceptsClose(lastClose: lastClose, now: now) else { return }
+        lastClose = now
+        if renaming == id { renaming = nil }
+        action(id)
     }
 
     private var tabs: some View {
@@ -103,7 +137,7 @@ struct TerminalTabStrip: View {
                             item: item, scale: scale, editing: renaming == item.id,
                             showNoteLine: showNoteLines,
                             onSelect: { onSelect(item.id) },
-                            onBeginRename: { renaming = item.id },
+                            onBeginRename: { if !closedJustNow { renaming = item.id } },
                             onRename: { text, explicit in
                                 if renaming == item.id { renaming = nil }
                                 onRename(item.id, text, explicit)
@@ -113,7 +147,10 @@ struct TerminalTabStrip: View {
                                 onRenameCancel(item.id)
                             },
                             onPickLabel: { onPickLabel(item.id, $0) },
-                            onEditNote: { onEditNote(item.id) })
+                            onEditNote: { onEditNote(item.id) },
+                            onClose: onClose.map { action in { close(item.id, with: action) } },
+                            confirmClose: { confirmClose(item.id) },
+                            devTask: devTask)
                             .id(item.id)
                     }
                 }
@@ -145,11 +182,24 @@ private struct TerminalTabButton: View {
     let onRenameCancel: () -> Void
     let onPickLabel: (String) -> Void
     let onEditNote: () -> Void
+    /// The ×; nil = the strip has none.
+    let onClose: (() -> Void)?
+    let confirmClose: () -> Bool
+    /// The task, for the dev driver (`DevPresses`).
+    let devTask: String?
     @State private var hovering = false
+    @State private var hoveringClose = false
+    /// The × asked "close it anyway?" (something in the tab is at work).
+    @State private var askingClose = false
 
     private var badge: TerminalTabBadge? { TerminalTabBadge(item.live) }
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: Theme.Radius.s, style: .continuous)
+    }
+
+    /// The title row's height: the tab's own, or its first row with note lines.
+    private var titleHeight: CGFloat {
+        showNoteLine ? TerminalTabLayout.titleRowHeight : TerminalTabLayout.rowHeight
     }
 
     var body: some View {
@@ -163,15 +213,24 @@ private struct TerminalTabButton: View {
                     .buttonStyle(.plain)
             }
         }
-        .onHover { hovering = $0 }
+        // The tab's own tooltip and VoiceOver label — not the ×'s, which has
+        // its own.
         .help(help)
+        .accessibilityLabel(accessibilityText)
+        .accessibilityAddTraits(item.selected ? .isSelected : [])
+        // Over the tab, not inside its Button: a click on the × is the ×'s,
+        // and with the × hidden the click goes through to the tab.
+        .overlay(alignment: .topTrailing) {
+            closeButton
+                .padding(.trailing, TerminalTabLayout.closeTrailing * scale)
+                .padding(.top, (titleHeight - TerminalTabLayout.closeSize) / 2 * scale)
+        }
+        .onHover { hovering = $0 }
         .contextMenu {
             PaneNameMenuItems(choices: item.labelChoices,
                               onRename: onBeginRename, onEditNote: onEditNote,
                               onPickLabel: onPickLabel)
         }
-        .accessibilityLabel(accessibilityText)
-        .accessibilityAddTraits(item.selected ? .isSelected : [])
     }
 
     /// The first click shows the tab; the second click of a double-click
@@ -186,10 +245,62 @@ private struct TerminalTabButton: View {
         }
     }
 
+    /// The × of a hovered tab: always laid out (its room is in the title row),
+    /// shown and clickable only on hover — and for VoiceOver, which reaches it
+    /// any time. A tab being renamed has none.
+    @ViewBuilder private var closeButton: some View {
+        if let onClose {
+            let shown = (hovering || askingClose) && !editing
+            let press = { if confirmClose() { askingClose = true } else { onClose() } }
+            Button(action: press) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 7.5 * scale, weight: .bold))
+                    .foregroundStyle(hoveringClose ? Theme.text : Theme.text3)
+                    .frame(width: TerminalTabLayout.closeSize * scale,
+                           height: TerminalTabLayout.closeSize * scale)
+                    .background(Circle().fill(Color.white.opacity(hoveringClose ? 0.14 : 0)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .opacity(shown ? 1 : 0)
+            .allowsHitTesting(shown)
+            .onHover { hoveringClose = $0 }
+            .help("關閉這個分頁（關掉的分頁可以從「已關閉」或 ⇧⌘T 重新打開，AI 對話會接回）")
+            .accessibilityLabel("關閉分頁「\(item.title)」")
+            .devPressTarget("關閉分頁「\(item.title)」", task: devTask, action: press)
+            .popover(isPresented: $askingClose, arrowEdge: .bottom) { closeConfirmation(onClose) }
+        }
+    }
+
+    /// Something in the tab is at work: say what closing does, close only on
+    /// a second, deliberate click. Esc keeps it.
+    private func closeConfirmation(_ close: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("「\(item.title)」還在跑")
+                .font(Theme.Fonts.ui(12.5, .semibold))
+                .foregroundStyle(Theme.text)
+            Text("關掉會中斷它正在做的事。之後可以從「已關閉」或 ⇧⌘T 重新打開，AI 對話會接回原本那段，但這一輪做到一半的會停掉。")
+                .font(Theme.Fonts.ui(11))
+                .foregroundStyle(Theme.text2)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Spacer()
+                Button("不關") { askingClose = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("關閉分頁", role: .destructive) {
+                    askingClose = false
+                    close()
+                }
+            }
+            .controlSize(.small)
+        }
+        .padding(14)
+        .frame(width: 300)
+    }
+
     private var tab: some View {
         titleRow
-            .frame(height: (showNoteLine ? TerminalTabLayout.titleRowHeight
-                                         : TerminalTabLayout.rowHeight) * scale)
+            .frame(height: titleHeight * scale)
             // The note line's height is reserved in every tab while lines are
             // on, so a note's first character or its last never resizes a
             // tab. Drawn over that space, it takes the width the title row
@@ -208,7 +319,7 @@ private struct TerminalTabButton: View {
                 }
             }
             .padding(.leading, 3)
-            .padding(.trailing, 10)
+            .padding(.trailing, onClose == nil ? 10 : TerminalTabLayout.closeTrailing * scale)
             .background(fill, in: shape)
             .overlay(shape.stroke(stroke, lineWidth: 1))
             .contentShape(shape)
@@ -252,6 +363,10 @@ private struct TerminalTabButton: View {
                     .padding(.vertical, 1)
                     .background(badge.tint.opacity(0.14), in: Capsule())
             }
+            // The ×'s room (the × itself is an overlay over it).
+            if onClose != nil {
+                Color.clear.frame(width: TerminalTabLayout.closeSize * scale, height: 1)
+            }
         }
     }
 
@@ -278,7 +393,9 @@ private struct TerminalTabButton: View {
         if let note = item.notePreview { lines.append("備註：\(note)") }
         if let label = item.label { lines.append("標明的 AI 帳號：\(label)") }
         if let badge { lines.append(badge.help) }
-        lines.append("雙擊改名；右鍵可改名、編輯備註、標明 AI 帳號")
+        lines.append(onClose == nil
+            ? "雙擊改名；右鍵可改名、編輯備註、標明 AI 帳號"
+            : "雙擊改名；右鍵可改名、編輯備註、標明 AI 帳號；右端的 × 關閉")
         return lines.joined(separator: "\n")
     }
 

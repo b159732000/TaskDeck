@@ -37,7 +37,10 @@ final class SnapshotService {
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd, eventMask: .write, queue: .main)
         source.setEventHandler { [weak self] in
-            Task { @MainActor in self?.consumeRequest() }
+            Task { @MainActor in
+                self?.consumeRequest()
+                DevDriver.shared.consume() // a drive.json (see DevDriver)
+            }
         }
         source.activate()
         watcher = source

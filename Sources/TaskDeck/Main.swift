@@ -77,6 +77,13 @@ private struct TerminalTabCommands: Commands {
                         .disabled(!tabMode || (tabs?.tabCount ?? 0) < number)
                 }
             }
+            Divider()
+            // The tab closed last (the 已關閉 list's top row), in either mode.
+            Button(tabs?.reopenTitle.map { "重新打開「\($0)」" } ?? "重新打開關掉的分頁") {
+                tabs?.session?.reopenLastClosedTab()
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(tabs?.reopenTitle == nil)
         }
     }
 }

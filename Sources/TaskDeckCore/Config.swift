@@ -38,6 +38,13 @@ public enum Paths {
         return d
     }
 
+    /// Closed tabs this Mac can reopen, one `<task permanent id>.json` per
+    /// task (`ClosedTabs`). Machine-local like the pane specs it keeps; not
+    /// created until a tab is closed.
+    public static var closedTabsDir: URL {
+        appSupport.appendingPathComponent("closed-tabs", isDirectory: true)
+    }
+
     public static func expand(_ path: String) -> String {
         (path as NSString).expandingTildeInPath
     }

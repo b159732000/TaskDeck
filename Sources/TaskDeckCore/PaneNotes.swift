@@ -203,6 +203,14 @@ public struct PaneNoteCommits: Sendable {
         }
     }
 
+    /// A pane that arrives with a note already written — a closed tab
+    /// reopened (`ClosedTabs`): what it says now counts as committed, so only
+    /// lines added or changed from here on are stamped, never the old ones
+    /// after the fact.
+    public mutating func baseline(_ id: String, note: String?) {
+        committed[id] = note
+    }
+
     /// Commit pane `id`'s note as it stands now: the stamped text to store,
     /// or nil when nothing needs writing (no edit since the last commit, or
     /// nothing to stamp). Either way it becomes the baseline.

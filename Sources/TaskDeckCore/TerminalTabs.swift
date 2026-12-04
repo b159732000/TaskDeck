@@ -61,6 +61,31 @@ public enum TerminalTabRules {
         guard number >= 1, number <= order.count else { return nil }
         return order[number - 1]
     }
+
+    // MARK: The × on a tab (James 2026-12-04)
+
+    /// The × on a hovered tab closes it the way the pane ⋯ menu's 關閉 does,
+    /// at once — a tab closed by mistake comes back from 已關閉 / ⇧⌘T
+    /// (`ClosedTabs`), its conversation resumed. Except while something in it
+    /// is at work: an AI mid-turn or at a permission prompt, a command still
+    /// running. One click on a small target would cut that off, so the × asks
+    /// first. An AI that finished its turn, a quiet shell: no question.
+    public static func closeNeedsConfirmation(live: LiveState, activity: PaneActivityKind?) -> Bool {
+        switch live {
+        case .running, .permission: return true
+        case .quiet, .newOutput: break
+        }
+        return activity == .service || activity == .command
+    }
+
+    /// A second × this soon after the last one is a double-click's tail: the
+    /// next tab slid under the pointer and must not go too.
+    public static let closeRepeatGuard: TimeInterval = 0.6
+
+    public static func acceptsClose(lastClose: Date?, now: Date) -> Bool {
+        guard let lastClose else { return true }
+        return now.timeIntervalSince(lastClose) >= closeRepeatGuard || now < lastClose
+    }
 }
 
 /// Which task a window shows — the main window's selection, or the task of a
